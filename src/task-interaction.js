@@ -1,22 +1,49 @@
 const { randomUUID } = require('node:crypto');
+const { APPROVAL_TIMEOUT_MS } = require('./approval-policy');
 
-function waitForUser(run, prompt, publish) {
+function waitForUser(run, prompt, publish, { timeoutMs = APPROVAL_TIMEOUT_MS } = {}) {
   run.signal.throwIfAborted();
   if (run.response) throw Error('此任务已有待处理的请求');
-  const interaction = { ...prompt, id: randomUUID() };
+  const approval = prompt.kind === 'approval';
+  if (approval && (!Number.isFinite(timeoutMs) || timeoutMs < 1)) throw Error('确认期限无效');
+  const expiresAt = approval ? Date.now() + timeoutMs : undefined;
+  const interaction = {
+    ...prompt, id: randomUUID(),
+    ...(approval && {
+      expiresAt,
+      ...(prompt.approval && { approval: { ...prompt.approval, expiresAt } })
+    })
+  };
   return new Promise((resolve, reject) => {
+    let expiryTimer;
+    let settled = false;
     function finish() {
+      if (settled) return false;
+      settled = true;
+      clearTimeout(expiryTimer);
       run.signal.removeEventListener('abort', abort);
-      run.interaction = null;
-      run.response = null;
-      publish({ type: 'interaction', interaction: null });
+      if (run.interaction === interaction) {
+        run.interaction = null;
+        if (run.response === respond) run.response = null;
+        publish({ type: 'interaction', interaction: null });
+      }
+      return true;
     }
     function abort() {
-      finish();
+      if (!finish()) return;
       reject(run.signal.reason);
     }
-    run.response = value => {
+    function respond(value) {
+      if (settled || run.interaction !== interaction || run.response !== respond) {
+        run.signal.throwIfAborted();
+        throw Error('这项请求已经结束');
+      }
       run.signal.throwIfAborted();
+      if (approval && Date.now() >= interaction.expiresAt) {
+        const error = Object.assign(new Error('操作确认已过期，待执行操作已取消。'), { code: 'APPROVAL_EXPIRED' });
+        if (run.controller && !run.controller.signal.aborted) run.controller.abort(error);
+        throw error;
+      }
       let result;
       if (interaction.kind === 'approval') {
         if (typeof value !== 'boolean') throw Error('请选择允许或拒绝');
@@ -25,12 +52,23 @@ function waitForUser(run, prompt, publish) {
         if (typeof value !== 'string' || !value.trim() || value.length > 4000) throw Error('请填写 1 至 4000 个字符的回答');
         result = value.trim();
       }
-      finish();
+      if (!finish()) throw Error('这项请求已经结束');
       resolve(result);
-    };
+    }
+    run.response = respond;
     run.interaction = interaction;
     run.signal.addEventListener('abort', abort, { once: true });
     publish({ type: 'interaction', interaction });
+    if (approval) {
+      expiryTimer = setTimeout(() => {
+        const error = Object.assign(new Error('操作确认已过期，待执行操作已取消。'), { code: 'APPROVAL_EXPIRED' });
+        if (run.controller && !run.controller.signal.aborted) run.controller.abort(error);
+        else {
+          if (finish()) reject(error);
+        }
+      }, timeoutMs);
+      expiryTimer.unref?.();
+    }
   });
 }
 

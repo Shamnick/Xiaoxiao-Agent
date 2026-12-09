@@ -428,6 +428,8 @@ div.file-entry { color: var(--muted); }
 .review-heading > div, .review-heading h2 { min-width: 0; }
 .review-heading h2 { font-size: 17px; }
 #changeReviewPath { margin: 2px 0 0; color: var(--muted); font-size: 12px; }
+.review-approval-context { display: flex; flex-wrap: wrap; gap: 5px 10px; margin: 5px 0 0; color: var(--muted); font-size: 11px; }
+.review-approval-context span + span::before { content: '·'; margin-inline-end: 10px; color: var(--line-strong); }
 .change-review-toolbar, .change-review-footer { display: flex; flex: none; align-items: center; gap: 8px; min-height: 48px; padding: 5px 16px; background: var(--subtle); }
 .change-review-toolbar { justify-content: space-between; border-bottom: 1px solid var(--line); }
 .review-mode { display: flex; align-items: center; gap: 2px; padding: 2px; border-radius: 7px; background: var(--inset); }
@@ -460,6 +462,15 @@ div.file-entry { color: var(--muted); }
 .interaction-header .ui-icon { width: 16px; height: 16px; }
 #interactionTitle { margin: 0; font-size: 13px; font-weight: 680; }
 #interactionQuestion { margin: 5px 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; font-weight: 500; }
+.approval-context { display: grid; gap: 6px; margin: 7px 0 9px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--subtle); }
+.approval-context-row { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; align-items: center; gap: 8px; min-width: 0; }
+.approval-context-label { color: var(--muted); font-size: 12px; }
+.approval-context-row strong { min-width: 0; overflow-wrap: anywhere; font-size: 12px; font-weight: 620; }
+.approval-grant, .approval-risk { max-width: 100%; padding: 2px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 12px; line-height: 1.5; text-align: center; }
+.approval-risk[data-level="high"] { background: var(--pending-soft); color: var(--pending); }
+.approval-risk[data-level="critical"] { background: var(--danger-soft); color: var(--danger); }
+.approval-risk[data-level="unknown"] { background: var(--pending-soft); color: var(--pending); }
+#approvalExpiry { margin: 0; color: var(--muted); font-size: 12px; }
 #approvalDetail { margin: 0 0 8px; padding: 8px 10px; max-height: 20dvh; overflow: auto; border-radius: 6px; background: var(--subtle); font: 12px/1.55 ui-monospace, SFMono-Regular, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .question-options { display: flex; flex-wrap: wrap; gap: 5px; margin: 0 0 7px; }
 .question-options:empty { display: none; }

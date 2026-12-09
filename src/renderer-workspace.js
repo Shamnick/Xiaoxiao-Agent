@@ -620,7 +620,7 @@ function createWorkspaceBrowser({ $, api, errorMessage, onPreview, onAttach, onS
 }
 
 function createWorkspaceReview({ $, answer, errorMessage }) {
-  let pending, active;
+  let pending, pendingApproval, active;
   const dialog = $('changeReviewDialog');
   const modes = { diff: 'reviewDiff', before: 'reviewBefore', after: 'reviewAfter' };
 
@@ -698,7 +698,7 @@ function createWorkspaceReview({ $, answer, errorMessage }) {
   }
 
   function renderReview() {
-    const { review, stored, openCurrent, restore, restoring } = active;
+    const { review, stored, openCurrent, restore, restoring, approval } = active;
     const folder = review.workspace?.split(/[\\/]/).filter(Boolean).at(-1);
     $('changeReviewTitle').textContent = restoring ? '恢复文件' : stored ? '写入记录' : '审阅文件改动';
     $('changeReviewPath').textContent = folder ? `${folder} / ${review.path}` : review.path;
@@ -708,6 +708,11 @@ function createWorkspaceReview({ $, answer, errorMessage }) {
     $('reviewAfter').textContent = restoring ? '恢复后' : stored ? '写入版本' : '拟写内容';
     $('reviewDate').hidden = !stored || restoring;
     $('reviewDate').textContent = stored && !restoring ? `${review.restoration ? '已恢复' : '已应用'} · ${new Date(review.at).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })}` : '';
+    $('reviewApprovalContext').hidden = stored || !approval;
+    $('reviewApprovalScope').textContent = approval?.scopeLabel || '当前会话';
+    $('reviewApprovalRisk').textContent = approval?.riskLabel || '风险未知';
+    $('reviewApprovalGrant').textContent = approval?.grantLabel || '仅允许本次操作';
+    $('reviewApprovalExpiry').textContent = approval?.expiresAt ? `剩余 ${Math.max(0, Math.ceil((approval.expiresAt - Date.now()) / 1000))} 秒` : '';
     $('openCurrentFile').hidden = !stored || !openCurrent || restoring;
     $('restoreFilePreview').hidden = !restore || restoring;
     $('cancelFileRestore').hidden = $('applyFileRestore').hidden = !restoring;
@@ -717,9 +722,9 @@ function createWorkspaceReview({ $, answer, errorMessage }) {
     render('diff');
   }
 
-  function show(review, { stored = false, openCurrent, restore, restoreFocus } = {}) {
+  function show(review, { stored = false, openCurrent, restore, restoreFocus, approval } = {}) {
     if (dialog.open) return;
-    active = { review, original: review, stored, openCurrent, restore, restoreFocus };
+    active = { review, original: review, stored, openCurrent, restore, restoreFocus, approval };
     setRestoreBusy(false);
     renderReview();
     dialog.showModal();
@@ -734,7 +739,7 @@ function createWorkspaceReview({ $, answer, errorMessage }) {
 
   for (const [mode, id] of Object.entries(modes)) $(id).onclick = () => render(mode);
   $('openChangeReview').onclick = () => {
-    if (pending) show(pending);
+    if (pending) show(pending, { approval: pendingApproval });
   };
   $('closeChangeReview').onclick = () => dialog.close();
   $('rejectReviewedWrite').onclick = () => answer(false);
@@ -792,9 +797,10 @@ function createWorkspaceReview({ $, answer, errorMessage }) {
   });
 
   return {
-    set(review) {
+    set(review, approval) {
       if (dialog.open && !active?.stored) dialog.close();
       pending = review;
+      pendingApproval = approval || null;
       $('openChangeReview').hidden = !review;
       if (!review) return;
       $('approvalFileName').textContent = review.path;
@@ -805,6 +811,7 @@ function createWorkspaceReview({ $, answer, errorMessage }) {
     showStored(review, options) { show(review, { ...options, stored: true }); },
     setBusy(busy) { $('applyReviewedWrite').disabled = $('rejectReviewedWrite').disabled = busy; },
     setStatus(text) { reviewFeedback(text, Boolean(text)); },
+    setExpiry(text) { if (dialog.open && !active?.stored) $('reviewApprovalExpiry').textContent = text || ''; },
     pendingOpen() { return dialog.open && !active?.stored; }
   };
 }

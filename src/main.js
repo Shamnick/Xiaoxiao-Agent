@@ -13,6 +13,7 @@ const { waitForUser, questionTool } = require('./task-interaction');
 const { parallelAnalysisTool } = require('./task-analysis');
 const {config,runAgent,analyzeMedia,visualContent,models,modelEntries}=require('./providers');
 const { imageSpec } = require('./image-spec');
+const { scopeIdentity, approvalPresentation } = require('./approval-policy');
 const CapabilityEvidence = require('./model-capabilities');
 const { imageDimensions } = require('./media-dimensions');
 function capabilityEvidence(connection, operation) {
@@ -938,10 +939,23 @@ handle('chat:stop', (_, { conversationId, requestId }) => {
   run.controller.abort();
   return true;
 });
-handle('chat:answer', (_, { conversationId, requestId, interactionId, answer }) => {
+handle('chat:answer', (sender, { conversationId, requestId, interactionId, answer }) => {
   const run = active.get(conversationId);
-  if (!run || run.requestId !== requestId || run.interaction?.id !== interactionId || !run.response) {
+  if (!run || run.senderId !== sender.id || run.requestId !== requestId || run.interaction?.id !== interactionId || !run.response) {
     throw Error('这项请求已经结束');
+  }
+  if (run.interaction.kind === 'approval') {
+    let currentScope = '';
+    try {
+      const current = conversation(conversationId);
+      const currentProject = current.projectId ? project(current.projectId) : null;
+      currentScope = scopeIdentity({ conversationId, projectId: current.projectId || '', workspace: workspaceFor(current, currentProject) });
+    } catch {}
+    if (!currentScope || currentScope !== run.scopeIdentity) {
+      const error = Object.assign(new Error('项目或工作目录已变化，待审操作已取消。请在当前范围重新发起。'), { code: 'APPROVAL_SCOPE_CHANGED' });
+      run.controller.abort(error);
+      throw error;
+    }
   }
   if (mask(answer) !== answer) throw Error('请从回答中移除密钥');
   run.response(answer);
@@ -1026,7 +1040,8 @@ async function runConversation(sender, { conversationId, text, attachmentId, att
   const controller = new AbortController();
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(600000)]);
   const run = {
-    controller, signal, conversation: c, closed: Promise.withResolvers(), conversationId, requestId, workspace, scheduleId: c.scheduleId,
+    controller, signal, conversation: c, closed: Promise.withResolvers(), conversationId, requestId, senderId: sender?.id,
+    workspace, scopeIdentity: scopeIdentity({ conversationId, projectId: c.projectId || '', workspace }), scheduleId: c.scheduleId,
     text: '', status: '正在准备', interaction: null, stopping: false, steerable: !scheduled, updates: []
   };
   const emit = event => notify(run, event);
@@ -1152,11 +1167,12 @@ async function runConversation(sender, { conversationId, text, attachmentId, att
         publishTrace();
         return answer;
       };
-      const permission = ({ title, detail, review }) => {
+      const permission = ({ title, detail, review, action }) => {
         if (signal.aborted) return false;
         const fullDetail = String(detail || '');
         if (fullDetail.length > 90000) throw Error('操作详情过长，无法完整确认');
-        return ask({ kind: 'approval', title, detail: fullDetail, ...(review && { review }) });
+        const approval = approvalPresentation({ action, projectName: activeProject?.name, workspace });
+        return ask({ kind: 'approval', title, detail: fullDetail, approval, ...(review && { review }) });
       };
       if (!scheduled) tools.push(questionTool({ ask, record(clarification) {
         c.pendingRun.clarifications = [...c.pendingRun.clarifications, clarification].slice(-8);
@@ -1241,8 +1257,14 @@ async function runConversation(sender, { conversationId, text, attachmentId, att
     saved = persist({ ...completed, messages: [...c.messages, message] });
     return { text: answer, conversation: saved };
   } catch (error) {
-    failure = controller.signal.aborted ? '任务已停止' : signal.aborted ? '任务已超时' : error.message;
-    saved = persist(failRun(c, failure, partial, controller.signal.aborted ? 'stopped' : signal.aborted ? 'timeout' : 'failed'));
+    const reason = controller.signal.reason || signal.reason;
+    const failureState = reason?.code === 'APPROVAL_EXPIRED' || signal.reason?.name === 'TimeoutError' ? 'timeout'
+      : controller.signal.aborted ? 'stopped' : 'failed';
+    failure = reason?.code === 'APPROVAL_EXPIRED' ? '操作确认已过期，待执行操作已取消。'
+      : reason?.code === 'APPROVAL_WINDOW_CLOSED' ? '确认窗口关闭，待执行操作已取消。'
+      : reason?.code === 'APPROVAL_SCOPE_CHANGED' ? '项目范围已变化，待审操作已取消。'
+      : failureState === 'stopped' ? '任务已停止' : failureState === 'timeout' ? '任务已超时' : error.message;
+    saved = persist(failRun(c, failure, partial, failureState));
     throw Error(failure);
   } finally {
     run.finishing = true;
@@ -1328,7 +1350,14 @@ function createWindow(){
   });
   win.webContents.on('render-process-gone', () => { terminals.closeOwner(id); codeRequests.get(id)?.controller.abort(); });
   mainWindow = win;
-  win.on('closed', () => { proofRequests.get(id)?.abort(); attachments.delete(id); searches.get(id)?.abort(); codeRequests.get(id)?.controller.abort(); mediaRequests.get(id)?.controller.abort(); generationRequests.get(id)?.controller.abort(); terminals.closeOwner(id); if (mainWindow === win) mainWindow = null; });
+  win.on('closed', () => {
+    for (const run of active.values()) {
+      if (run.senderId === id && run.interaction?.kind === 'approval') {
+        run.controller.abort(Object.assign(new Error('确认窗口关闭，待执行操作已取消。'), { code: 'APPROVAL_WINDOW_CLOSED' }));
+      }
+    }
+    proofRequests.get(id)?.abort(); attachments.delete(id); searches.get(id)?.abort(); codeRequests.get(id)?.controller.abort(); mediaRequests.get(id)?.controller.abort(); generationRequests.get(id)?.controller.abort(); terminals.closeOwner(id); if (mainWindow === win) mainWindow = null;
+  });
   win.loadFile(page);
   return win;
 }

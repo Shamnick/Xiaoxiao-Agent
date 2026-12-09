@@ -1609,6 +1609,20 @@ $('stop').onclick = $('stopPending').onclick = async () => {
 };
 
 let displayedInteractionId;
+let approvalClock;
+function stopApprovalClock() {
+  if (approvalClock) clearInterval(approvalClock);
+  approvalClock = null;
+}
+function renderApprovalExpiry(interaction) {
+  const target = $('approvalExpiry');
+  if (!interaction?.expiresAt) { target.textContent = ''; return; }
+  const seconds = Math.max(0, Math.ceil((interaction.expiresAt - Date.now()) / 1000));
+  target.textContent = seconds ? `确认将在 ${Math.floor(seconds / 60)} 分 ${String(seconds % 60).padStart(2, '0')} 秒后过期；拒绝、停止或关闭窗口都会取消待执行操作。` : '确认已过期，待执行操作正在取消。';
+  workspaceReview.setExpiry(seconds ? `剩余 ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}` : '已过期');
+  const expired = seconds === 0;
+  $('allowApproval').disabled = $('denyApproval').disabled = expired || Boolean(currentRun()?.answering || currentRun()?.stopping);
+}
 function renderInteraction() {
   const run = currentRun();
   const interaction = run?.interaction;
@@ -1617,15 +1631,20 @@ function renderInteraction() {
   if (interaction && composerTools.matches(':popover-open')) composerTools.hidePopover();
   $('composer').hidden = $('composeMeta').hidden = Boolean(interaction);
   if (!interaction) {
+    stopApprovalClock();
     if (displayedInteractionId) workspaceReview.set(null);
     displayedInteractionId = null;
     return;
   }
-  if (displayedInteractionId === interaction.id) return;
+  if (displayedInteractionId === interaction.id) {
+    if (interaction.kind === 'approval') renderApprovalExpiry(interaction);
+    return;
+  }
   displayedInteractionId = interaction.id;
+  stopApprovalClock();
   const approval = interaction.kind === 'approval';
   const reviewed = approval && interaction.review;
-  workspaceReview.set(reviewed || null);
+  workspaceReview.set(reviewed || null, interaction.approval && { ...interaction.approval, expiresAt: interaction.expiresAt });
   const wasPreviewing = $('chatColumn').hidden && fileOpened;
   const wasCompactPane = compactInspector.matches && !$('taskPane').hidden;
   if (wasPreviewing) workspaceBrowser.close();
@@ -1635,6 +1654,20 @@ function renderInteraction() {
   $('interactionTitle').textContent = reviewed ? '文件改动待审阅' : approval ? '需要确认' : '需要你的回答';
   $('interactionQuestion').textContent = reviewed ? '' : interaction.title;
   $('interactionQuestion').hidden = Boolean(reviewed);
+  const context = interaction.approval || {};
+  $('approvalContext').hidden = !approval;
+  $('approvalScope').textContent = context.scopeLabel || '当前会话';
+  $('approvalScope').title = context.scopePath || context.scopeLabel || '';
+  $('approvalOperation').textContent = context.operation || '未分类操作';
+  $('approvalGrant').textContent = context.grantLabel || '仅本次';
+  $('approvalRisk').textContent = context.riskLabel || '风险未知 · 每次单独确认';
+  $('approvalRisk').dataset.level = context.riskLevel || 'unknown';
+  $('allowApproval').textContent = context.grantLabel || '允许本次';
+  $('allowApproval').setAttribute('aria-label', `${context.grantLabel || '允许本次'}：${context.operation || interaction.title}`);
+  if (approval) {
+    renderApprovalExpiry(interaction);
+    approvalClock = setInterval(() => renderApprovalExpiry(interaction), 1000);
+  } else $('approvalExpiry').textContent = '';
   $('approvalDetail').textContent = reviewed ? '' : interaction.detail || '';
   $('approvalDetail').hidden = !approval || Boolean(reviewed);
   $('approvalActions').hidden = !approval || Boolean(reviewed);
@@ -1653,10 +1686,12 @@ function renderInteraction() {
     return button;
   }));
   if (wasPreviewing || wasCompactPane) focusPrompt();
+  else if (approval) (reviewed ? $('openChangeReview') : $('approvalDetail')).focus({ preventScroll: true });
   updateInteractionButtons(run);
 }
 function updateInteractionButtons(run) {
-  const disabled = Boolean(run?.answering || run?.stopping);
+  const expiredApproval = run?.interaction?.kind === 'approval' && run.interaction.expiresAt <= Date.now();
+  const disabled = Boolean(run?.answering || run?.stopping || expiredApproval);
   $('sendAnswer').disabled = disabled || !$('answerText').value.trim();
   $('allowApproval').disabled = $('denyApproval').disabled = disabled;
   workspaceReview.setBusy(disabled);

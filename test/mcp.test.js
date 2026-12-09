@@ -45,11 +45,13 @@ test('connect approval and each call approval; stable names and copied arguments
   assert.match(tool.name, /^mcp_[a-f0-9]{48}$/);
   assert.ok(tool.name.length <= 64);
   assert.equal(approvals.length, 1);
+  assert.equal(approvals[0].action, 'mcp-connect');
   assert.match(approvals[0].detail, /fixture-command/);
   originalArgs = { text: 'approved value' };
   const result = await tool.execute(originalArgs);
   assert.equal(result.content[0].text, 'approved value');
   assert.match(approvals[1].detail, /approved value/);
+  assert.equal(approvals[1].action, 'mcp-tool');
   assert.equal(state.calls[0].name, 'echo');
   assert.equal(state.callOptions.timeout, 30000);
   assert.ok(state.callOptions.signal instanceof AbortSignal);

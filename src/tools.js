@@ -32,9 +32,9 @@ async function createTools({ workspace, approve, signal, mcp, onWrite, onOperati
     const target = contained(path.resolve(root, value));
     return contained(await fs.realpath(target));
   }
-  async function consent(title, detail, review) {
+  async function consent(title, detail, review, action) {
     check();
-    if (typeof approve !== 'function' || await approve({ title, detail, ...(review && { review }) }) !== true) {
+    if (typeof approve !== 'function' || await approve({ title, detail, ...(review && { review }), action }) !== true) {
       throw Object.assign(new Error('Approval denied'), { code: 'APPROVAL_DENIED' });
     }
     check();
@@ -99,7 +99,7 @@ async function createTools({ workspace, approve, signal, mcp, onWrite, onOperati
         const title = fullPreview ? 'Write workspace file (' + bytesWritten + ' bytes, full preview)' : 'Edit workspace file';
         const detail = 'Path: ' + relative + '\nUTF-8 bytes: ' + bytesWritten + (fullPreview ? '\nFull content:\n' + content : '');
         if (detail.length > 13000) throw new Error('Write approval detail exceeds full-preview limit');
-        await consent(title, detail, review);
+        await consent(title, detail, review, 'workspace-write');
         await onOperation?.({ id: operationId, key, name: toolName, state: 'prepared', path: relative, workspaceHash: digest(root), beforeHash, afterHash, bytesWritten });
       }
       await applyReviewedWrite({ target, content, before, verifyParent, signal });
@@ -196,7 +196,7 @@ async function createTools({ workspace, approve, signal, mcp, onWrite, onOperati
         if (!Number.isInteger(timeout_ms) || timeout_ms < 1 || timeout_ms > 60000) throw new Error('Invalid timeout_ms');
         const detail = 'NO OS SANDBOX. Runs with your user privileges; can access files outside workspace and network.\nCwd: ' + root + '\nTimeout ms: ' + timeout_ms + '\nFull command:\n' + command;
         if (detail.length > 13000) throw new Error('Command approval detail exceeds full-preview limit');
-        await consent('Run shell command — no OS sandbox', detail);
+        await consent('Run shell command — no OS sandbox', detail, undefined, 'shell-command');
         // Recheck the canonical workspace after the approval UI returns.
         if (await fs.realpath(root) !== root) throw new Error('Workspace changed');
         check();

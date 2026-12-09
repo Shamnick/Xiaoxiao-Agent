@@ -160,6 +160,11 @@
               <button id="stopPending" type="button" class="quiet danger" aria-label="停止此任务" title="停止此任务"><span class="ui-icon i-stop" aria-hidden="true"></span> 停止任务</button>
             </div>
             <p id="interactionQuestion"></p>
+            <div id="approvalContext" class="approval-context" hidden aria-label="本次操作授权信息">
+              <div class="approval-context-row"><span class="approval-context-label">作用范围</span><strong id="approvalScope"></strong><span id="approvalGrant" class="approval-grant"></span></div>
+              <div class="approval-context-row"><span class="approval-context-label">操作类型</span><strong id="approvalOperation"></strong><span id="approvalRisk" class="approval-risk"></span></div>
+              <p id="approvalExpiry"></p>
+            </div>
             <button id="openChangeReview" type="button" class="change-review-trigger" aria-haspopup="dialog" hidden>
               <span class="review-file-icon"><span class="ui-icon i-compare" aria-hidden="true"></span></span>
               <span class="change-file"><strong id="approvalFileName"></strong><small id="approvalFileInfo"></small></span>
@@ -427,7 +432,7 @@
   </dialog>
   <dialog id="changeReviewDialog" class="change-review-dialog" aria-labelledby="changeReviewTitle">
     <div class="dialog-header">
-      <div class="review-heading"><span class="review-file-icon"><span class="ui-icon i-compare" aria-hidden="true"></span></span><div><h2 id="changeReviewTitle">审阅文件改动</h2><p id="changeReviewPath"></p></div></div>
+      <div class="review-heading"><span class="review-file-icon"><span class="ui-icon i-compare" aria-hidden="true"></span></span><div><h2 id="changeReviewTitle">审阅文件改动</h2><p id="changeReviewPath"></p><p id="reviewApprovalContext" class="review-approval-context" hidden><span id="reviewApprovalScope"></span><span id="reviewApprovalRisk"></span><span id="reviewApprovalGrant"></span><span id="reviewApprovalExpiry"></span></p></div></div>
       <button id="closeChangeReview" type="button" class="icon-button" aria-label="关闭改动预览" title="关闭改动预览"><span class="ui-icon i-close" aria-hidden="true"></span></button>
     </div>
     <div class="change-review-toolbar">
@@ -442,7 +447,7 @@
       <button id="openCurrentFile" type="button" class="quiet" hidden>查看当前文件</button>
       <button id="restoreFilePreview" type="button" class="quiet" hidden>恢复原文…</button>
       <button id="cancelFileRestore" type="button" class="quiet" hidden>返回记录</button><button id="applyFileRestore" type="button" class="primary" hidden>确认恢复</button>
-      <button id="rejectReviewedWrite" type="button" class="quiet">拒绝</button><button id="applyReviewedWrite" type="button" class="primary">应用改动</button>
+      <button id="rejectReviewedWrite" type="button" class="quiet">拒绝本次</button><button id="applyReviewedWrite" type="button" class="primary">仅应用本次改动</button>
     </div>
   </dialog>
   <dialog id="skillsDialog" class="library-dialog" aria-labelledby="skillsTitle">

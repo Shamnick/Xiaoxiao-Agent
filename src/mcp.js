@@ -74,9 +74,9 @@ class MCPManager {
       return result;
     } finally { clearTimeout(timer); parent.removeEventListener('abort', abort); }
   }
-  async _consent(title, detail) {
+  async _consent(title, detail, action = 'mcp-tool') {
     if (detail.length > 13000) throw new Error('MCP approval detail exceeds full-preview limit');
-    if (typeof this.approve !== 'function' || await this._bounded(() => this.approve({ title, detail }), 0) !== true) {
+    if (typeof this.approve !== 'function' || await this._bounded(() => this.approve({ title, detail, action }), 0) !== true) {
       throw Object.assign(new Error('MCP approval denied'), { code: 'APPROVAL_DENIED' });
     }
     this._check();
@@ -117,7 +117,7 @@ class MCPManager {
           for (const key of [...safeURL.searchParams.keys()]) safeURL.searchParams.set(key, '[REDACTED]');
           displayed.url = safeURL.href;
         }
-        await this._consent('Connect MCP server: ' + label, JSON.stringify(displayed));
+        await this._consent('Connect MCP server: ' + label, JSON.stringify(displayed), 'mcp-connect');
         // Lazy require: disabled/no-server configurations work before SDK installation.
         const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
         let transport;

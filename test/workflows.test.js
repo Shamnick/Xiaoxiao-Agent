@@ -44,6 +44,50 @@ test('stopping a task clears pending permission and stale approval cannot resume
   assert.equal(run.interaction, null);
 });
 
+test('approval expiry aborts the task, clears the request, and refuses a late response', async t => {
+  const { APPROVAL_TIMEOUT_MS } = require('../src/approval-policy');
+  assert.equal(APPROVAL_TIMEOUT_MS, 300000);
+  const controller = new AbortController();
+  const run = { controller, signal: controller.signal };
+  const events = [];
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = waitForUser(run, {
+    kind: 'approval', title: 'Write file', detail: 'Path: report.md', approval: { grantLabel: '仅允许本次操作' }
+  }, event => events.push(event), { timeoutMs: 50 });
+  const expiredAt = run.interaction.expiresAt;
+  const staleResponse = run.response;
+  assert.equal(typeof run.interaction.id, 'string');
+  assert.equal(run.interaction.approval.expiresAt, expiredAt);
+  assert(expiredAt > Date.now());
+  t.mock.timers.tick(50);
+  await assert.rejects(pending, { code: 'APPROVAL_EXPIRED' });
+  assert.equal(controller.signal.reason.code, 'APPROVAL_EXPIRED');
+  assert.equal(run.interaction, null);
+  assert.equal(events.at(-1).interaction, null);
+  assert.throws(() => staleResponse(true), { code: 'APPROVAL_EXPIRED' });
+});
+
+test('an old or repeated approval response cannot clear or resolve a later interaction', async () => {
+  const controller = new AbortController();
+  const run = { controller, signal: controller.signal };
+  const events = [];
+  const first = waitForUser(run, { kind: 'approval', title: 'Write first file' }, event => events.push(event));
+  const stale = run.response;
+  stale(true);
+  await first;
+  assert.throws(() => stale(true), /已经结束/);
+
+  const second = waitForUser(run, { kind: 'approval', title: 'Write second file' }, event => events.push(event));
+  const current = run.response;
+  assert.notEqual(current, stale);
+  assert.throws(() => stale(true), /已经结束/);
+  assert.equal(run.response, current);
+  assert.equal(run.interaction.title, 'Write second file');
+  current(false);
+  assert.equal(await second, false);
+  assert.equal(events.filter(event => event.type === 'interaction' && event.interaction === null).length, 2);
+});
+
 test('old draft is migrated without replacing other documents and revisions keep their identity', () => {
   let drafts = taskDrafts({ draft: { title: '原报告', markdown: '# 旧' } });
   const tool = taskDraftTool({ signal: new AbortController().signal, read: () => drafts, save: next => { drafts = next; } });
