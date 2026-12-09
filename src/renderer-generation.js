@@ -1210,9 +1210,11 @@ function enqueueCreation(prompt, fields, parentId, excerptLabel, reference, prio
     creative = link;
   }
   if (creative) input.creative = creative;
-  const item = { id: crypto.randomUUID(), threadId: activeThread(), parentId, kind: input.kind, ...(input.creative && {creative:{...input.creative}}),
+  const originScope = currentTurns().at(-1)?.originScope || {projectId:current?.projectId || selectedProjectId || ''};
+  const item = { id: crypto.randomUUID(), threadId: activeThread(), originScope, parentId, kind: input.kind, ...(input.creative && {creative:{...input.creative}}),
     modelLabel: providers.find(p => p.id === input.providerId)?.model, prompt: input.prompt, fields, route: mediaRoute(input.kind, fields, reference), ...(reference && {reference, destination}), ...(excerptLabel && {excerptLabel}), ...(['image','video'].includes(input.kind) && { tracksSubmission: true }), state: 'queued',
     createdAt: Math.max(Date.now(), (generationHistory[0]?.createdAt || 0) + 1) };
+  input.projectId = current?.projectId || selectedProjectId || '';
   generationHistory.unshift(item);
   const recorded = archiveOperation('readwrite', records => records.put({ ...item, state: 'queued' }))
     .then(() => null, error => error);
@@ -1240,7 +1242,7 @@ function resumeRemoteCreation(item, cancelRemote = false) {
   if (cancelRemote && !window.confirm('向原服务发送取消请求？已发生的费用以服务商记录为准。')) return;
   const modelKey = item.kind === 'image' ? 'generationImageModel' : 'generationVideoModel';
   generationQueue.push({ queuedTick:performance.now(), input: { kind: item.kind, providerId: item.fields[modelKey],
-    resume: !cancelRemote, cancelRemote, ...(item.creative && {creative:item.creative}) }, item });
+    projectId:current?.projectId || selectedProjectId || '', resume: !cancelRemote, cancelRemote, ...(item.creative && {creative:item.creative}) }, item });
   void processCreationQueue();
 }
 function repeatCreation(item) {
@@ -1356,7 +1358,7 @@ async function processCreationQueue() {
       if (!input.reference?.data) throw Error('参考图已丢失，请重新选择原图。');
       if (job.cancelled) throw Error('已停止本机等待');
     }
-    const result = await api.generation.run({ ...input, prompt: item.reference || item.creative ? item.prompt : contextualPrompt(item), requestId: item.id });
+    const result = await api.generation.run({ ...input, originScope:item.originScope, prompt: item.reference || item.creative ? item.prompt : contextualPrompt(item), requestId: item.id });
     if (input.cancelRemote) {
       if (result.canceled) item.receipt = 'canceled';
       await finishCreation(item, 'stopped', result.canceled ? mediaRecoveryText(item) :

@@ -19,3 +19,29 @@
 | 试用结束 | 记录通过项、复现步骤、支持投入、管理员意见与续用决定 |
 
 每个结果记录构建版本、设备、角色、预期、实测、证据位置与复核人。低敏证据保存在双方约定的位置。当前签收组织数为 0。
+
+## 配置 Mac 的项目运行策略
+
+管理员在 `/Library/Application Support/Xiaoxiao Agent/managed-policy.json` 安装受管策略。目录及策略由系统管理员管理，仅授予应用账号读取权限。可先在隔离配置中运行 `node scripts/project-policy-smoke.cjs`。项目和模型连接 ID 分别来自应用数据目录的 `projects.json` 和 `providers.json`。仅提取所需 ID、协议、基础地址和模型名称。下面的项目、账号和连接均为示例。
+
+```json
+{
+  "version": 1,
+  "projects": {
+    "example-project-id": {
+      "users": {"workshop-user": "member", "workshop-owner": "admin"},
+      "roles": {
+        "member": {
+          "models": [{"id":"example-provider-id","kind":"ollama","baseUrl":"http://127.0.0.1:11434/v1","model":"workshop"}],
+          "tools": ["read_file", "search_workspace"]
+        },
+        "admin": {"models": [], "tools": []}
+      }
+    }
+  }
+}
+```
+
+策略生效后，每次模型调用需匹配连接 ID、协议、基础地址和模型 ID。子任务继承所属项目。项目外的模型调用使用条目 `home`。未列入策略的账号和项目默认无模型权限。专业模型的生图、视频、语音、视觉分析和代码建议也检查项目归属。模型发起的工具调用受白名单约束，手动编辑器和系统终端仍使用本机账号权限。受管 MCP 连接还需在角色的 `servers` 中列出由 `src/project-policy.js` 的 `serverFingerprint` 对管理员已核对的完整连接配置计算的摘要，工具本身还须加入 `tools`。
+
+项目编辑窗口的「项目策略与审计」显示本机角色。审阅者（`reviewer`）和管理员（`admin`）可导出，管理员可清除本项目策略日志。每项目最多保留 2,000 条，字段包括时间、账号摘要、角色、事件类型和策略版本摘要。清除操作的范围仅限本机该项目的策略日志。工作区文件、会话、已导出的副本由用户分别管理。

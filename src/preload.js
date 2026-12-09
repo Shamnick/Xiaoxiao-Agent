@@ -50,6 +50,7 @@ contextBridge.exposeInMainWorld('nova', {
   },
   attachment: { pick: call('attachment:pick'), clear: call('attachment:clear') },
   preferences: { get: call('preferences:get'), set: call('preferences:set') },
+  policy: { status:call('policy:status'), export:call('policy:export'), clear:call('policy:clear') },
   budget: { get: call('budget:get'), save: call('budget:save') },
   settings: { get: call('settings:get'), save: call('settings:save') },
   chat: {

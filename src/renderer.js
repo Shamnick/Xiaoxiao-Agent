@@ -401,6 +401,14 @@ function projectSourceAction(run, successMessage) {
 $('addProjectSource').onclick = () => projectSourceAction(() => api.projects.addSource(editingProjectId), '资料已添加');
 function showProjectDialog(row) {
   editingProjectId = row?.id || '';
+  $('projectPolicy').hidden = true;
+  if (row) api.policy.status(row.id).then(info => {
+    if (editingProjectId !== row.id) return;
+    $('projectPolicy').hidden = !info.managed;
+    $('projectPolicyInfo').textContent = '项目 ' + row.id + ' · ' + ({member:'成员',reviewer:'审阅者',admin:'管理员'}[info.role] || '未分配角色') + ' · 可用工具 ' + info.tools.length + ' 项';
+    $('exportProjectAudit').hidden = !['reviewer','admin'].includes(info.role);
+    $('clearProjectAudit').hidden = info.role !== 'admin';
+  }).catch(error=>{if (editingProjectId === row.id) $('projectStatus').textContent = errorMessage(error);});
   $('projectTitle').textContent = row ? '编辑项目' : '新建项目';
   $('projectName').value = row?.name || '';
   $('projectInstructions').value = row?.instructions || '';
@@ -447,6 +455,15 @@ async function projectAction(run) {
     $('closeProject').disabled = false;
   }
 }
+$('exportProjectAudit').onclick = () => projectAction(async () => {
+  const saved = await api.policy.export(editingProjectId);
+  $('projectStatus').textContent = saved?.verification === 'matched' ? '策略日志已导出并核验' : saved ? '日志已导出' : '已取消导出';
+});
+$('clearProjectAudit').onclick = () => projectAction(async () => {
+  if (!window.confirm('清除这个项目在本机保留的策略日志？')) return;
+  await api.policy.clear(editingProjectId);
+  $('projectStatus').textContent = '本项目策略日志已清除';
+});
 $('newProject').onclick = () => showProjectDialog();
 $('editProject').onclick = () => showProjectDialog(projects.find(item => item.id === selectedProjectId));
 $('closeProject').onclick = () => $('projectDialog').close();

@@ -192,7 +192,7 @@ $('analyzeMedia').onclick = async () => {
   renderMediaFrames();
   try {
     const result = await api.media.analyze({
-      requestId, providerId: $('mediaModel').value,
+      requestId, conversationId:current?.id, projectId:selectedProjectId, providerId: $('mediaModel').value,
       prompt: $('mediaQuestion').value, media: structuredClone(mediaFrames)
     });
     if (mediaRequestId !== requestId) return;

@@ -4,6 +4,7 @@ const { workspaceGuidance, withGuidance } = require('./workspace-guidance');
 const { MAX_PARTIAL, beginCheckpoint, recordTool, recordOperation, recordSource, failRun, resumeContext } = require('./run-recovery');
 const {Store}=require('./store');
 const Budget = require('./submission-budget');
+const Policy = require('./project-policy');
 const SteeringUpdates = require('./steering-updates');
 const Trace = require('./run-trace');
 const proof = require('./proof-versions');
@@ -177,14 +178,41 @@ function providerChoices(rows = store.read('providers', [])) {
     ...row, id: choice.id, model: choice.model, connectionId: row.id
   }))]);
 }
-function withBudget(p, id) {
-  const identity = {id,kind:p.kind,baseUrl:p.baseUrl,model:p.model};
-  return {...p, beforeSubmit:operation => Budget.reserve(store, identity, operation)};
+const managedPolicyFile = process.platform === 'darwin' ? '/Library/Application Support/Xiaoxiao Agent/managed-policy.json' :
+  process.platform === 'win32' ? path.join(process.env.ProgramData || 'C:\\ProgramData','Xiaoxiao Agent','managed-policy.json') : '/etc/xiaoxiao-agent/managed-policy.json';
+function policyFor(projectId) {
+  return Policy.readPolicy(managedPolicyFile,projectId || 'home') ||
+    (smoke ? Policy.readPolicy(path.join(smoke,'managed-policy.json'),projectId || 'home') : null);
 }
-function provider(id){
+function modelScopes(input) {
+  const scopes = [input?.conversationId ? conversation(input.conversationId).projectId : input?.projectId];
+  if (input?.originScope) scopes.push(input.originScope.projectId);
+  if (input?.creative?.workflowId) {
+    const row = CreativeWorkflows.getRecord(store,input.creative.workflowId);
+    if (row.scopeKey.startsWith('project:')) scopes.push(row.scopeKey.slice(8));
+    if (row.scopeKey.startsWith('conversation:')) scopes.push(conversation(row.scopeKey.slice(13)).projectId);
+  }
+  return [...new Set(scopes.map(id=>id || ''))];
+}
+function checkModel(identity, scopes, log) {
+  for (const id of scopes) {
+    const policy=policyFor(id);
+    const allowed=Policy.allowsModel(policy, identity);
+    if (log || !allowed) Policy.audit(store,id,policy,allowed?'modelAllowed':'modelDenied');
+    if (!allowed) throw Error('项目策略禁止向此模型连接发送请求');
+  }
+}
+function withBudget(p, id, scopes=['']) {
+  const identity = {id,kind:p.kind,baseUrl:p.baseUrl,model:p.model};
+  return {...p, beforeSubmit:operation => {
+    checkModel(identity,scopes,true);
+    Budget.reserve(store, identity, operation);
+  }};
+}
+function provider(id,scopes=['']){
   const row=providerChoices().find(x=>x.id===id);
   if(!row)throw Error('请先选择模型');
-  const p=config(row); if(row.apiKey){if(!row.encrypted)throw Error('检测到旧版未加密配置，请重新保存 API Key');p.key=unseal(row.apiKey);}return withBudget(p, id);
+  const p=config(row); if(row.apiKey){if(!row.encrypted)throw Error('检测到旧版未加密配置，请重新保存 API Key');p.key=unseal(row.apiKey);}return withBudget(p, id, scopes);
 }
 const all=()=>store.read('conversations',[]);
 function conversation(id){const c=all().find(c=>c.id===id);if(!c)throw Error('会话不存在');return c;}
@@ -285,7 +313,7 @@ handle('media:analyze', async (sender, input) => {
   const request = { id: input.requestId, controller };
   mediaRequests.set(sender.id, request);
   try {
-    return await analyzeMedia(provider(input.providerId), input.prompt, input.media, {
+    return await analyzeMedia(provider(input.providerId,modelScopes(input)), input.prompt, input.media, {
       signal: AbortSignal.any([controller.signal, AbortSignal.timeout(120000)])
     });
   } finally {
@@ -320,10 +348,11 @@ handle('generation:run', async (sender, input) => {
   // Persist the selected route alongside the job before an external submission.
   sender.session.flushStorageData();
   const request = { id: input.requestId, controller };
-  const selected = input.providerId === 'macos-system-speech' ? null : provider(input.providerId);
+  const selected = input.providerId === 'macos-system-speech' ? null : provider(input.providerId,modelScopes(input));
   const selectedRow = input.providerId === 'macos-system-speech' ? null : providerChoices().find(row => row.id === input.providerId);
   const evidenceConnection = selectedRow && { id: selectedRow.connectionId || selectedRow.id,
     kind: selected.kind, baseUrl: selected.baseUrl, model: selected.model };
+  if (selected) checkModel({...selected,id:input.providerId},modelScopes(input),false);
   let submitted, responseReceived = false, submitStatus, creative;
   const stageState = (state, extra = {}) => {
     if (creative) CreativeWorkflows.updateStage(store, {...creative,event:'state',state,...extra});
@@ -469,6 +498,23 @@ function saveProject(item) {
   store.write('projects', rows);
   return item;
 }
+handle('policy:status', (_, id) => {
+  project(id);
+  const policy=policyFor(id);
+  return {id,managed:Boolean(policy),role:policy?.role || null,tools:policy?.tools || []};
+});
+handle('policy:export', async (sender,id) => {
+  project(id);
+  Policy.records(store,id,policyFor(id));
+  const result=await dialog.showSaveDialog(BrowserWindow.fromWebContents(sender),{defaultPath:'project-audit.json'});
+  if(result.canceled) return null;
+  const policy=policyFor(id);
+  const rows=Policy.records(store,id,policy);
+  const saved=await saveVerifiedFile(result.filePath,JSON.stringify(rows,null,2),'json');
+  Policy.audit(store,id,policy,'export');
+  return saved;
+});
+handle('policy:clear', (_,id) => {project(id);Policy.clear(store,id,policyFor(id));});
 handle('projects:list', () => projects().map(publicProject));
 handle('projects:save', (_, { id, name, instructions }) => {
   if (typeof name !== 'string' || !name.trim() || name.trim().length > 80) throw Error('项目名称需要 1 至 80 个字符');
@@ -590,7 +636,7 @@ handle('proof:preview', async (sender, input) => {
   proofRequests.set(sender.id, controller);
   try {
     const prompt = JSON.stringify({ target: input.target, selected: version.current[input.target], instruction: input.instruction });
-    const replacement = await runAgent(provider(input.providerId), [{ role: 'user', content: prompt }], {
+    const replacement = await runAgent(provider(input.providerId,modelScopes(input)), [{ role: 'user', content: prompt }], {
       system: 'Rewrite only the selected copy according to the instruction. Return only the proposed replacement, in the same language unless requested. Limit 1000 characters.',
       tools: [], maxSteps: 1, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(60000)])
     });
@@ -613,8 +659,8 @@ function createConversation(arg = {}) {
   store.write('conversations',[c,...rows]);return c;
 }
 handle('conversations:create', (_, arg = {}) => createConversation({ title: arg.title, providerId: arg.providerId, projectId: arg.projectId }));
-function fileDelivery(sender, signal, { recoveryOperations = [], legacyUnknownTools = [], onOperation } = {}) {
-  return createArtifactTool({ signal, renderPdf: renderDraftPdf, recoveryOperations, legacyUnknownTools, onOperation, async choosePath({ filename, format }) {
+function fileDelivery(sender, signal, { recoveryOperations = [], legacyUnknownTools = [], onOperation, checkPolicy } = {}) {
+  return createArtifactTool({ signal, checkPolicy, renderPdf: renderDraftPdf, recoveryOperations, legacyUnknownTools, onOperation, async choosePath({ filename, format }) {
     const result = await dialog.showSaveDialog(BrowserWindow.fromWebContents(sender), {
       title: '保存生成的文件', defaultPath: path.join(app.getPath('downloads'), filename), filters: [format]
     });
@@ -732,6 +778,7 @@ handle('conversations:save',(_,raw)=>{
   if(typeof raw.agent==='boolean')c.agent=raw.agent;
   if(typeof raw.planOnly==='boolean')c.planOnly=raw.planOnly;
   if(typeof raw.pinned==='boolean')c.pinned=raw.pinned;
+  if (raw.projectId !== undefined && raw.projectId !== (c.projectId || '') && c.messages.length && (policyFor(c.projectId) || policyFor(raw.projectId))) throw Error('受管会话保留在原项目');
   if (raw.projectId !== undefined) c.projectId = raw.projectId === '' ? '' : project(raw.projectId).id;
   if (raw.skillIds !== undefined) c.skillIds = validateSkillIds(store, raw.skillIds);
   const saved = persist(c);
@@ -901,7 +948,7 @@ handle('code:suggest', async (sender, input) => {
     checkWorkspace(input);
     if (!preview.revision || preview.readOnly) throw Error('此文件仅支持只读预览');
     if (preview.revision !== input.revision) throw Error('磁盘上的文件已变化，请重新加载后再试');
-    const text = await suggestCode(provider(input.providerId), input, { signal });
+    const text = await suggestCode(provider(input.providerId,modelScopes(input)), input, { signal });
     signal.throwIfAborted();
     checkWorkspace(input);
     return text;
@@ -1084,7 +1131,8 @@ handle('chat:answer', (sender, { conversationId, requestId, interactionId, answe
       const currentProject = current.projectId ? project(current.projectId) : null;
       currentScope = scopeIdentity({ conversationId, projectId: current.projectId || '', workspace: workspaceFor(current, currentProject) });
     } catch {}
-    if (!currentScope || currentScope !== run.scopeIdentity) {
+    if (policyFor(run.conversation.projectId)?.revision !== run.policyRevision || !currentScope || currentScope !== run.scopeIdentity) {
+      Policy.audit(store,run.conversation.projectId,policyFor(run.conversation.projectId),'approvalExpired');
       const error = Object.assign(new Error('项目或工作目录已变化，待审操作已取消。请在当前范围重新发起。'), { code: 'APPROVAL_SCOPE_CHANGED' });
       run.controller.abort(error);
       throw error;
@@ -1142,7 +1190,8 @@ async function runConversation(sender, { conversationId, text, attachmentId, att
   if (mask(text) !== text) throw Error('请在输入框的「＋ → 接口检测」中使用临时密钥');
   const c = conversation(conversationId);
   if (!Array.isArray(media) || media.length > 8) throw Error('图像附件数量无效');
-  const p = provider(c.providerId);
+  const p = provider(c.providerId,[c.projectId || '']);
+  checkModel({...p,id:c.providerId},[c.projectId || ''],false);
   if (media.length) visualContent(p, text, media);
   const scheduled = Boolean(c.scheduleId);
   const planning = c.agent && c.planOnly === true && !scheduled;
@@ -1174,7 +1223,7 @@ async function runConversation(sender, { conversationId, text, attachmentId, att
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(600000)]);
   const run = {
     controller, signal, conversation: c, closed: Promise.withResolvers(), conversationId, requestId, senderId: sender?.id,
-    workspace, scopeIdentity: scopeIdentity({ conversationId, projectId: c.projectId || '', workspace }), scheduleId: c.scheduleId,
+    workspace, policyRevision:policyFor(c.projectId)?.revision, scopeIdentity: scopeIdentity({ conversationId, projectId: c.projectId || '', workspace }), scheduleId: c.scheduleId,
     text: '', status: '正在准备', interaction: null, stopping: false, steerable: !scheduled, updates: []
   };
   const emit = event => notify(run, event);
@@ -1260,9 +1309,13 @@ async function runConversation(sender, { conversationId, text, attachmentId, att
       } : event);
     }
     const tools = [];
+    const initialPolicy = policyFor(c.projectId);
     const deliverFiles = sender && !readOnly;
     if (deliverFiles) {
       const artifact = fileDelivery(sender, signal, {
+        checkPolicy() {
+          if (policyFor(c.projectId)?.revision !== run.policyRevision) throw Error('项目策略已改变，请重新确认保存操作');
+        },
         recoveryOperations: c.pendingRun.recoveryOperations,
         legacyUnknownTools: c.pendingRun.legacyUnknownTools,
         async onOperation(operation) { recordOperation(c.pendingRun, operation); persist(c); }
@@ -1356,7 +1409,7 @@ async function runConversation(sender, { conversationId, text, attachmentId, att
           }
         }));
         const { MCPManager } = require('./mcp');
-        mcp = new MCPManager({ configs: options.mcpServers, approve: permission, signal });
+        mcp = new MCPManager({ configs: initialPolicy ? options.mcpServers.filter(config=>initialPolicy.servers.includes(Policy.serverFingerprint(config))) : options.mcpServers, approve: permission, signal });
         tools.push(...await mcp.tools());
       }
     }
@@ -1386,7 +1439,16 @@ async function runConversation(sender, { conversationId, text, attachmentId, att
       c.agent && drafts.length ? 'Existing deliverables: ' + JSON.stringify(drafts.map(({ id, title }) => ({ id, title }))) : null,
       workflow, lastPlan, c.systemPrompt
     ].filter(Boolean).join('\n');
-    const answer = await runAgent(p, history, { tools, system, signal, maxSteps: options.maxSteps,
+    const allowedTools = tools.filter(tool => !initialPolicy || initialPolicy.tools.includes(tool.name)).map(tool => ({
+      ...tool, execute: (...args) => {
+        const policy = policyFor(c.projectId);
+        const allowed = policy?.revision === initialPolicy?.revision && (!policy || policy.tools.includes(tool.name));
+        Policy.audit(store,c.projectId,policy,allowed?'toolAllowed':'toolDenied');
+        if (!allowed) throw Error('项目工具策略已变更，请重新发起任务');
+        return tool.execute(...args);
+      }
+    }));
+    const answer = await runAgent(p, history, { tools:allowedTools, system, signal, maxSteps: options.maxSteps,
       takeUserUpdate: steering.take, request: steering.request, onEvent, onMetric,
       operationJournal: {
         recoveryOperations: c.pendingRun.recoveryOperations,

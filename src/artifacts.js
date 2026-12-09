@@ -18,7 +18,7 @@ const formats = Object.freeze({
   md: { name: 'Markdown 文档', extensions: ['md'] },
   txt: { name: '文本文件', extensions: ['txt'] }
 });
-function createArtifactTool({ choosePath, signal, renderPdf, recoveryOperations = [], legacyUnknownTools = [], onOperation } = {}) {
+function createArtifactTool({ choosePath, signal, checkPolicy, renderPdf, recoveryOperations = [], legacyUnknownTools = [], onOperation } = {}) {
   return {
     name: 'save_artifact',
     replayPolicy: 'workspace',
@@ -112,6 +112,7 @@ function createArtifactTool({ choosePath, signal, renderPdf, recoveryOperations 
         await fs.writeFile(temporary, bytes, { flag: 'wx', mode: 0o600 });
         signal?.throwIfAborted();
         if (await inspectTarget(target) !== beforeState) throw Object.assign(new Error('保存目标在确认期间已更改，未覆盖。'), { code: 'WORKSPACE_CHANGED' });
+        checkPolicy?.();
         await fs.rename(temporary, target);
       } finally {
         await fs.rm(temporary, { force: true }).catch(() => {});
