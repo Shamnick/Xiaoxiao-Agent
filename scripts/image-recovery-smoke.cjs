@@ -69,6 +69,12 @@ const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwM
     assert.equal(await page.evaluate(async id => (await readAssets(id))[0].data, id), png);
     assert.deepEqual(calls.slice(before), ['GET /v1/jobs/first']);
     assert.equal(calls.filter(c => c.startsWith('POST')).length,1);
+    const evidence = new Store(path.join(dir,'ModelCapabilities')).read('evidence', []);
+    const recovered = evidence.find(row => row.requestId === id && row.outcome === 'observed');
+    assert(recovered);
+    assert.deepEqual(recovered.output, {count:1,mimeType:'image/png',bytes:Buffer.from(png,'base64').length,width:1,height:1});
+    assert.equal(JSON.stringify(evidence).includes('重启验证'), false);
+    assert.equal(JSON.stringify(evidence).includes(p.baseUrl), false);
     await page.waitForFunction(async id => !(id in await nova.generation.receipts()), id);
     mode = 'lost';
     await page.locator('#generationNew').click();

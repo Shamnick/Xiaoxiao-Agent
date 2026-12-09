@@ -122,7 +122,8 @@ function responseAsset(payload, kind) {
 
 function responseAssets(payload, kind) {
   if (Array.isArray(payload?.data)) {
-    if (payload.data.length > 4) throw Error('单次最多接收 4 个生成结果');
+    const limit = kind === 'image' ? 10 : 4;
+    if (payload.data.length > limit) throw Error(`单次最多接收 ${limit} 个生成结果`);
     return payload.data.map(item => responseAsset({ data: item }, kind)).filter(Boolean);
   }
   const asset = responseAsset(payload, kind);
@@ -288,7 +289,7 @@ async function imageOutput(payload, {signal, request, observer}) {
 }
 
 function observedParameters(kind, body) {
-  const keys = {image:['size','quality','n'], video:['size','seconds'], audio:['response_format','speed']}[kind];
+  const keys = {image:['size','quality','n','complexity'], video:['size','seconds'], audio:['response_format','speed']}[kind];
   return Object.fromEntries(keys.flatMap(key => {
     const value = body[key];
     return (typeof value === 'number' && Number.isFinite(value) ||
@@ -319,18 +320,23 @@ async function generateAsset(provider, input, { signal, request = fetch, pollDel
     if (input.negativePrompt) requestPrompt += `\n\n请避免：${String(input.negativePrompt).slice(0, 2000)}。`;
   }
   const body = kind === 'image'
-    ? { model: provider.model, prompt: requestPrompt, ...(input.size && {size:String(input.size)}), ...(Number(input.count) > 1 && {n:Math.min(4, Math.floor(input.count))}) }
+    ? { model: provider.model, prompt: requestPrompt, ...(input.size && {size:String(input.size)}), ...(Number(input.count) > 1 && {n:Math.min(10, Math.floor(input.count))}) }
     : kind === 'video'
       ? { model: provider.model, prompt: requestPrompt, seconds: String(Number(input.duration) || 5), size: ({ '16:9': '1280x720', '9:16': '720x1280', '1:1': '1024x1024' })[input.aspectRatio] || '1280x720' }
       : { model: provider.model, input: prompt, voice: String(input.voice || 'alloy'), response_format: String(input.format || 'mp3'), speed: Number(input.speed) || 1 };
   if (kind === 'image') {
     if (input.quality) body.quality = String(input.quality);
+    if (input.complexity) body.complexity = String(input.complexity);
+    if (input.size && !/^(?:auto|\d{1,2}(?:\.\d)?K|\d{2,5}x\d{2,5})$/i.test(String(input.size))) throw Error('图像尺寸参数格式无效');
+    if (input.quality && !/^[\w.-]{1,30}$/.test(String(input.quality))) throw Error('图像质量参数格式无效');
+    if (input.complexity && !['low','medium','high'].includes(input.complexity)) throw Error('复杂度参数无效');
+    if (Number(input.count) > 10) throw Error('单次最多生成 10 张图片');
   }
   if (input.options !== undefined) {
     if (!input.options || typeof input.options !== 'object' || Array.isArray(input.options)
       || JSON.stringify(input.options).length > 16000) throw Error('高级参数需要是有效 JSON 对象，且不超过 16 KiB');
-    if (kind === 'image' && ['size', 'quality', 'n'].some(key => Object.hasOwn(body, key) && Object.hasOwn(input.options, key))) {
-      throw Error('高级参数与所选输出规格重复，请移除重复的 size、quality 或 n。');
+    if (kind === 'image' && ['size', 'quality', 'n', 'complexity'].some(key => Object.hasOwn(body, key) && Object.hasOwn(input.options, key))) {
+      throw Error('高级参数与所选输出规格重复，请移除重复的 size、quality、complexity 或 n。');
     }
     if (Object.hasOwn(input.options, 'model')) throw Error('请在模型选择器中选择模型，并从高级参数中移除 model。');
     if (editingImage && Object.hasOwn(input.options, 'prompt')) throw Error('请在工作室中填写参考图的提示词');
@@ -343,9 +349,10 @@ async function generateAsset(provider, input, { signal, request = fetch, pollDel
   }
   signal?.throwIfAborted();
   onSubmit();
-  onStatus({phase:'submit', text:'正在等待服务响应', parameters:observedParameters(kind, body)});
+  onStatus({phase:'submit', text:'正在等待服务响应', operation:kind + '.generate', route:new URL(url).pathname,
+    parameters:observedParameters(kind, body)});
   const response = await request(url, init);
-  observer.headers(response);
+  observer.headers(response, 'submitHeaders');
   if (!response.ok) {
     await response.body?.cancel();
     if (kind === 'image') {

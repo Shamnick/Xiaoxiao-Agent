@@ -71,7 +71,7 @@ async function run() {
   const server = createServer(async (req, res) => {
     requests.push(`${req.method} ${req.url}`);
     if (req.url === '/v1/models') {
-      return res.writeHead(200, {'content-type':'application/json'}).end(JSON.stringify({data:[{id:'fixture-chat'},{id:'fixture-generation',capabilities:{image:{sizes:['1024x1024','1024x1536','3840x2160'],qualities:['high'], counts:[1,2,4]}}},{id:'gpt-image-fixture'}]}));
+      return res.writeHead(200, {'content-type':'application/json'}).end(JSON.stringify({data:[{id:'fixture-chat'},{id:'fixture-generation',capabilities:{image:{sizes:['1024x1024','1024x1536','3840x2160'],qualities:['high'], counts:[1,2,4]}}},{id:'gpt-image-fixture'},{id:'gpt-image-2.5-sunburst'},{id:'gpt-image-2.6-sunburst'}]}));
     }
     if (req.url === '/v1/images/edits' && req.method === 'POST') {
       const form = await new Response(req, {headers: req.headers}).formData();
@@ -97,6 +97,9 @@ async function run() {
           return res.writeHead(503).end();
         }
         if (body.n === 2) {
+          assert.equal(body.model, 'gpt-image-2.6-sunburst');
+          assert.equal(body.size, '3072x2048');
+          assert.equal(body.complexity, 'high');
           res.writeHead(200, { 'content-type': 'application/json' });
           return res.end(JSON.stringify({ data: variants.map(b64_json => ({ b64_json })) }));
         }
@@ -178,11 +181,22 @@ async function run() {
     const chatModel = await page.locator('#modelSelect').inputValue();
     await page.locator('#chooseImageModel').click();
     await page.locator('#imageCatalogList option').first().waitFor({state:'attached'});
-    assert.equal(await page.locator('#imageCatalogList option').first().textContent(), 'gpt-image-fixture');
-    await page.locator('#imageCatalogList').selectOption('gpt-image-fixture');
+    await page.locator('#imageCatalogList').selectOption('gpt-image-2.5-sunburst');
     await page.locator('#imageCatalogUse').click();
     await page.locator('#imageModelDialog').waitFor({state:'hidden'});
-    assert.match(await page.locator('#generationImageModel option:checked').textContent(), /gpt-image-fixture/);
+    assert.match(await page.locator('#generationImageModel option:checked').textContent(), /gpt-image-2.5-sunburst/);
+    assert.equal(await page.locator('#generationImageSize option[value="custom"]').count(), 1);
+    assert.equal(await page.locator('#generationImageQuality option[value="max"]').count(), 1);
+    await page.locator('#generationImageSize').selectOption('custom');
+    await page.locator('#generationImageCustomSize').fill('3072x2048');
+    assert.equal(await page.locator('#generationImageCustomSizeRow').isHidden(), false);
+    assert.equal(await page.locator('#generationImageCustomSize').evaluate(input => input.validity.valid), true);
+    await page.locator('#generationImagePrompt').fill('自定义尺寸校验');
+    await page.locator('#generationImageCustomSize').fill('3073x2048');
+    assert.equal(await page.locator('#generationImageCustomSize').evaluate(input => input.validity.valid), false);
+    assert.equal(await page.locator('#generationImageCustomSizeError').isVisible(), true);
+    await page.locator('#generationImageCustomSize').fill('3072x2048');
+    assert.equal(await page.locator('#runGeneration').isDisabled(), false);
     assert.equal(await page.locator('#modelSelect').inputValue(), chatModel);
     await page.locator('#generationImageModel').selectOption('fixture-vision');
     assert(await page.locator('#generationPreset').isHidden());
@@ -220,6 +234,9 @@ async function run() {
     assert.equal(await page.locator('.generation-result').getAttribute('alt'), '生成的图片 1');
     assert.equal(await page.locator('.generation-result').evaluate(image => image.naturalWidth), 560);
     await page.locator('#generationEvidence').filter({hasText:'有可预览的作品'}).waitFor();
+    await page.locator('#imageSpecNote').filter({hasText:'本连接实测'}).waitFor();
+    await page.locator('#imageSpecNote').filter({hasText:'实收 560 × 440'}).waitFor();
+    assert.equal(await page.locator('#imageSpecNote').evaluate(el => el.textContent.includes('3840x2160') && el.textContent.includes('本连接实测')), true);
     await page.screenshot({ path: path.join(data, 'generation-image.png') });
 
     const saved = path.join(data, 'generated-image.png');
@@ -230,11 +247,24 @@ async function run() {
     await page.waitForFunction(() => document.getElementById('generationStatus').textContent === '作品已导出。');
     assert.equal((await fs.readFile(saved)).toString('base64'), png);
 
+    await page.locator('#chooseImageModel').click();
+    await page.locator('#imageCatalogList').selectOption('gpt-image-2.6-sunburst');
+    await page.locator('#imageCatalogUse').click();
+    await page.locator('#imageModelDialog').waitFor({state:'hidden'});
+    assert.match(await page.locator('#generationImageModel option:checked').textContent(), /gpt-image-2\.6-sunburst/);
+    await page.locator('#generationImageComplexityRow').waitFor({state:'visible'});
+    assert.deepEqual(await page.locator('#generationImageComplexity option').evaluateAll(options => options.map(option => option.value)), ['', 'low', 'medium', 'high']);
+    await page.locator('#generationImageComplexity').selectOption('high');
+    await page.locator('#generationImageSize').selectOption('custom');
+    await page.locator('#generationImageCustomSize').fill('3072x2048');
+    assert.equal(await page.locator('#generationImageCustomSize').evaluate(input => input.validity.valid), true);
     await page.locator('#generationImageCount').selectOption('2');
     await page.locator('#generationImagePrompt').fill('光线改成黄昏，两张构图');
+    if (qa) await page.screenshot({path:path.join(qa,'generation-image-capabilities.png'), scale:'css', animations:'disabled'});
     await page.locator('#runGeneration').click();
     await page.locator('.creation-turn').nth(1).locator('.generation-result').nth(1).waitFor();
     assert.match(imagePrompts[1], /一个玻璃质感的海面[\s\S]+光线改成黄昏/);
+    await page.locator('#imageSpecNote').filter({hasText:'complexity high'}).waitFor();
     const batch = page.locator('.creation-turn').nth(1);
     await batch.getByRole('button', { name: '查看第 1 张大图' }).press('Enter');
     await page.locator('#creationGallery[open]').waitFor();
@@ -308,6 +338,7 @@ async function run() {
     const batchFolders = (await fs.readdir(exportDirectory)).filter(entry => entry.startsWith('Xiaoxiao-image-'));
     assert.equal(batchFolders.length, 1);
     assert.equal((await fs.readdir(path.join(exportDirectory, batchFolders[0]))).length, 2);
+    await page.locator('#generationImageModel').selectOption('fixture-vision');
 
     await page.locator('#generationTabVideo').click();
     await page.locator('#generationPreset').click();
@@ -518,6 +549,14 @@ async function run() {
     await page.getByRole('button', {name:'移除参考图'}).click();
     assert(await ref.isHidden());
     await page.locator('#cancelCreationEdit').click();
+    const storedEvidence = new Store(path.join(data, 'ModelCapabilities')).read('evidence', []);
+    const customRequest = storedEvidence.find(row => row.outcome === 'observed' &&
+      row.requested?.complexity === 'high' && row.requested?.size === '3072x2048');
+    assert(customRequest);
+    assert.deepEqual(customRequest.requested, {size:'3072x2048',n:2,complexity:'high'});
+    assert.deepEqual(customRequest.output, {count:2,mimeType:'image/png',bytes:Buffer.from(variants[0],'base64').length,width:560,height:440});
+    assert.equal(JSON.stringify(storedEvidence).includes('光线改成黄昏'), false);
+    assert.equal(JSON.stringify(storedEvidence).includes('127.0.0.1'), false);
     console.log('PASS: Reference image import, draft recovery, multipart edits, version reuse, scoped retries and removal.');
     assert.deepEqual(errors, []);
     console.log('PASS: Image, video and speech generation, cross-round image comparison, keyboard navigation, scoped history and original-file exports.');

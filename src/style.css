@@ -1010,6 +1010,7 @@ body:has(#generationStudio:not([hidden])) > :is(.main, #sidebar, #toggleSidebar)
 #connectionModels { overflow-wrap: anywhere; }
 
 .spec-note { color: var(--muted); font-size: 12px; line-height: 1.5; margin: -2px 0 3px; }
+.generation-custom-error { color: var(--danger); font-size: 11px; font-weight: 500; line-height: 1.4; }
 .creation-telemetry {
   margin-block: 10px 3px; padding: 13px 16px; border-radius: 14px;
   background: var(--subtle); border: 1px solid var(--line); min-width: 0;

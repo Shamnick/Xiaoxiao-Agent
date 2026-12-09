@@ -9,6 +9,7 @@ const activeThreads = { image: crypto.randomUUID(), video: crypto.randomUUID(), 
 const creationDrafts = new Map();
 const draftPrefix = 'xiaoxiao-creation-draft:';
 const unsavedAssets = new Map();
+const capabilityCache = new Map();
 const creationThread = row => row.threadId || row.id;
 const activeThread = () => activeThreads[generationKind];
 const currentTurns = () => generationHistory.filter(row => row.kind === generationKind && creationThread(row) === activeThread()).reverse();
@@ -80,10 +81,39 @@ function mediaRoute(kind, fields, editing) {
 function updateMediaEvidence() {
   const kind = generationKind;
   const fields = captureFields();
+  const modelId = generationModelId();
   const local = isLocalVoice(kind, generationModelId());
   const route = mediaRoute(kind, fields, creationDrafts.get(activeThread())?.reference);
-  $('generationEvidence').textContent = !generationModelId() ? '请选择已保存的模型，或从服务商目录添加。' : local ? 'Mac 系统语音 · 本机处理' :
+  const note = $('generationEvidence');
+  note.textContent = !generationModelId() ? '请选择已保存的模型，或从服务商目录添加。' : local ? 'Mac 系统语音 · 本机处理' :
     previewedRoutes.has(route) ? '此模型与接口在本机有可预览的作品' : '此模型与接口的预览能力未验证';
+  if (!modelId || local) return;
+  const operation = kind + '.generate';
+  const key = JSON.stringify([modelId, providers.find(row => row.id === modelId)?.baseUrl, operation]);
+  const append = rows => {
+    if (generationKind !== kind || generationModelId() !== modelId) return;
+    const latest = rows.at(-1);
+    if (!latest) return;
+    const time = new Date(latest.at).toLocaleString('zh-CN', {hour12:false});
+    const params = Object.entries(latest.requested || {}).map(([name,value]) => name + ' ' + value).join(' · ');
+    const output = latest.output?.width && latest.output?.height ? '实收 ' + latest.output.width + ' × ' + latest.output.height
+      : latest.output?.mimeType ? '实收 ' + latest.output.mimeType : '';
+    const detail = latest.outcome === 'observed' ? ['本连接实测', params, output].filter(Boolean).join(' · ')
+      : latest.outcome === 'http_rejected' ? '本连接收到 HTTP ' + latest.httpStatus + ' 拒绝，未推断具体原因'
+      : latest.outcome === 'transport_unknown' ? '提交后无响应，结果未知'
+      : latest.outcome === 'accepted' ? '服务接受请求，尚无可核实输出' : '提交记录等待响应';
+    note.textContent += ' · ' + detail + ' · ' + time;
+  };
+  let cached = capabilityCache.get(key);
+  if (cached?.rows && cached.expires > Date.now()) { append(cached.rows); return; }
+  if (cached?.promise && cached.expires > Date.now()) return;
+  cached = {expires:Date.now() + 3000};
+  cached.promise = api.providers.capabilityEvidence({id:modelId, operation}).catch(() => []).then(rows => {
+    cached.rows = rows;
+    append(rows);
+    return rows;
+  });
+  capabilityCache.set(key,cached);
 }
 async function recordMediaPreview(id) {
   const item = generationHistory.find(row => row.id === id);
@@ -690,7 +720,8 @@ function updateGenerationComposer() {
       $(id).closest('label, details').hidden = local;
     }
   }
-  $('runGeneration').disabled = importingReference === referenceSelection || !historyLoaded || !hasModel || (generationKind === 'image' && imageSettings.pending()) || !prompt.value.trim();
+  $('runGeneration').disabled = importingReference === referenceSelection || !historyLoaded || !hasModel ||
+    (generationKind === 'image' && (imageSettings.pending() || !imageSettings.validCustom())) || !prompt.value.trim();
   if (local && prompt.value.length > 3000) $('runGeneration').disabled = true;
   updateSpeechExcerpt();
   updateMediaEvidence();
@@ -768,8 +799,10 @@ function generationInput(kind, fields, prompt) {
     prompt
   };
   if (kind === 'image') {
-    input.size = value('Size');
+    input.size = value('Size') === 'custom' ? value('CustomSize').trim() : value('Size');
+    if (value('Size') === 'custom' && !imageSettings.validCustom()) throw Error('请填写有效的自定义像素尺寸。');
     input.quality = value('Quality');
+    input.complexity = value('Complexity');
     input.count = Number(value('Count')) || 1;
     input.negativePrompt = value('Negative').trim();
     input.options = parseGenerationOptions(value('Options'));
@@ -1126,6 +1159,11 @@ async function finishCreation(item, state, status, result) {
     completed.status += ' 历史保存失败：' + errorMessage(error);
   }
   Object.assign(item, completed);
+  capabilityCache.clear();
+  if (item.kind === 'image' && !$('generationStudio').hidden) {
+    const row = providers.find(provider => provider.id === generationModelId('image'));
+    if (row) void imageSettings.sync(row, captureFields(), true);
+  } else if (generationKind === item.kind) updateMediaEvidence();
   if (activeThread() === creationThread(item)) {
     $('generationStatus').textContent = item.kind === 'image' && state === 'failed' ? '' : item.status;
     renderGenerationResult();

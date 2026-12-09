@@ -13,6 +13,12 @@ const { waitForUser, questionTool } = require('./task-interaction');
 const { parallelAnalysisTool } = require('./task-analysis');
 const {config,runAgent,analyzeMedia,visualContent,models,modelEntries}=require('./providers');
 const { imageSpec } = require('./image-spec');
+const CapabilityEvidence = require('./model-capabilities');
+const { imageDimensions } = require('./media-dimensions');
+function capabilityEvidence(connection, operation) {
+  try { return CapabilityEvidence.list(capabilityStore, connection, operation); }
+  catch (error) { console.error('Could not read model capability evidence:', error.message); return []; }
+}
 const {runMediaWorkflow, receiptState} = require('./media-workflow');
 const { synthesizeLocalSpeech } = require('./local-speech');
 const { createArtifactTool } = require('./artifacts');
@@ -56,7 +62,7 @@ app.on('second-instance', () => {
 const page = path.join(__dirname, 'index.html');
 const pageUrl = pathToFileURL(page).href;
 const icon = path.resolve(__dirname, brand.icon);
-let store, reviewHistory, schedules, scheduleTimer, mainWindow;
+let store, capabilityStore, reviewHistory, schedules, scheduleTimer, mainWindow;
 const attachments = new Map();
 const active = new Map();
 const manualOperations = new Set();
@@ -171,12 +177,22 @@ function providerForCheck(input, listing) {
 handle('providers:models', (_, input) => models(providerForCheck(input, true), AbortSignal.timeout(15000)));
 handle('providers:imageSpec', async (_, id) => {
   const p = provider(id);
+  const row = providerChoices().find(item => item.id === id);
+  const connection = { id: row.connectionId || row.id, kind: p.kind, baseUrl: p.baseUrl, model: p.model };
   try {
     const entries = await modelEntries(p, AbortSignal.timeout(6000));
-    return imageSpec(p.model, entries.find(row => row.id === p.model));
+    return { ...imageSpec(p.model, entries.find(entry => entry.id === p.model)),
+      evidence: capabilityEvidence(connection, 'image.generate') };
   } catch {
-    return { ...imageSpec(p.model), offline:true };
+    return { ...imageSpec(p.model), offline:true,
+      evidence: capabilityEvidence(connection, 'image.generate') };
   }
+});
+handle('providers:capabilityEvidence', (_, { id, operation }) => {
+  const p = provider(id);
+  const row = providerChoices().find(item => item.id === id);
+  const connection = { id: row.connectionId || row.id, kind: p.kind, baseUrl: p.baseUrl, model: p.model };
+  return capabilityEvidence(connection, operation);
 });
 handle('providers:test', async (_, input) => {
   const p = providerForCheck(input, false);
@@ -226,10 +242,32 @@ handle('generation:run', async (sender, input) => {
   // Persist the selected route alongside the job before an external submission.
   sender.session.flushStorageData();
   const request = { id: input.requestId, controller };
+  const selected = input.providerId === 'macos-system-speech' ? null : provider(input.providerId);
+  const selectedRow = input.providerId === 'macos-system-speech' ? null : providerChoices().find(row => row.id === input.providerId);
+  const evidenceConnection = selectedRow && { id: selectedRow.connectionId || selectedRow.id,
+    kind: selected.kind, baseUrl: selected.baseUrl, model: selected.model };
+  let submitted, responseReceived = false, submitStatus;
+  const saveCapability = observation => {
+    if (!evidenceConnection || !capabilityStore) return;
+    try { CapabilityEvidence.record(capabilityStore, evidenceConnection, {...observation, requestId:input.requestId}); }
+    catch (error) { console.error('Could not record model capability evidence:', error.message); }
+  };
   const options = {
     signal: AbortSignal.any([controller.signal, AbortSignal.timeout(11 * 60 * 1000)]),
     onStatus: event => {
-      if (generationRequests.get(sender.id) === request && !sender.isDestroyed()) sender.send('generation:event', { ...event, requestId: input.requestId });
+      if (event.phase === 'submit' && event.operation && event.route) {
+        submitted = { operation:event.operation, route:event.route, requested:event.parameters || {} };
+        saveCapability({ ...submitted, outcome:'submitted' });
+      } else if (event.phase === 'submitHeaders' && submitted) {
+        responseReceived = true;
+        submitStatus = event.httpStatus;
+        saveCapability({ ...submitted, httpStatus:event.httpStatus,
+          outcome:event.httpStatus >= 400 ? 'http_rejected' : 'accepted' });
+      }
+      if (generationRequests.get(sender.id) === request && !sender.isDestroyed()) {
+        const { route:_, operation:__, ...publicEvent } = event;
+        sender.send('generation:event', { ...publicEvent, requestId: input.requestId });
+      }
     }
   };
   generationRequests.set(sender.id, request);
@@ -239,9 +277,30 @@ handle('generation:run', async (sender, input) => {
       options.onStatus({phase:'synthesize',text:'正在本机合成旁白…'});
       return await synthesizeLocalSpeech(input,options.signal);
     }
-    return await runMediaWorkflow(provider(input.providerId), input, options, {
+    const result = await runMediaWorkflow(selected, input, options, {
       read:() => mediaReceipts()[request.id], write:record => rememberMedia(request.id, record)
     });
+    let observationSource = submitted;
+    if (!observationSource && input.resume && evidenceConnection) {
+      observationSource = CapabilityEvidence.list(capabilityStore, evidenceConnection, input.kind + '.generate')
+        .filter(row => row.requestId === input.requestId && ['accepted','observed'].includes(row.outcome)).at(-1);
+    }
+    if (observationSource && result && !input.cancelRemote) {
+      const assets = result.assets || [result];
+      const first = assets.find(asset => asset?.data && asset?.mimeType);
+      if (first) {
+        const bytes = Buffer.from(first.data, 'base64');
+        const dimensions = first.mimeType.startsWith('image/') ? imageDimensions(bytes, first.mimeType) : null;
+        saveCapability({operation:observationSource.operation, route:observationSource.route,
+          requested:observationSource.requested, outcome:'observed',
+          ...(responseReceived && { httpStatus:submitStatus }),
+          output:{ count:assets.length, mimeType:first.mimeType, bytes:bytes.length, ...dimensions } });
+      }
+    }
+    return result;
+  } catch (error) {
+    if (submitted && !responseReceived) saveCapability({ ...submitted, outcome:'transport_unknown' });
+    throw error;
   } finally {
     if (generationRequests.get(sender.id) === request) generationRequests.delete(sender.id);
   }
@@ -1276,6 +1335,7 @@ function createWindow(){
 app.whenReady().then(()=>{
   if(!primary)return;
   store=new Store(app.getPath('userData'));
+  capabilityStore = new Store(path.join(dataRoot, 'ModelCapabilities'));
   reviewHistory = new Store(path.join(dataRoot, 'WorkspaceReviews'));
   schedules = new ScheduleBook(store);
   try {

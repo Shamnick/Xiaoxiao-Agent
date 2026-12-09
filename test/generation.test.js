@@ -42,6 +42,14 @@ test('advanced options cannot reroute a media request to another model', async (
   }
 });
 
+test('image complexity cannot conflict with the selected model control', async () => {
+  let requests = 0;
+  await assert.rejects(generateAsset(provider, {kind:'image',prompt:'test',complexity:'high',options:{complexity:'low'}}, {
+    request:async()=>{ requests++; return Response.json({data:[{b64_json:png}]}); }
+  }), /重复的 size、quality、complexity 或 n/);
+  assert.equal(requests,0);
+});
+
 test('passes image count and creative options through and retains all returned images', async () => {
   const requested = [];
   const result = await generateAsset(provider, {
@@ -82,7 +90,7 @@ test('reads binary speech responses and polls video jobs', async () => {
     request: async () => new Response(Buffer.from('audio'), { headers: { 'content-type': 'audio/mpeg' } })
   });
   assert.equal(audio.mimeType, 'audio/mpeg');
-  assert(audioEvents.some(event=>event.phase==='headers' && event.httpStatus===200));
+  assert(audioEvents.some(event=>event.phase==='submitHeaders' && event.httpStatus===200));
   assert(audioEvents.some(event=>event.phase==='asset' && event.bytes===5 && event.partBytes===5 && event.partTotal===null));
   const videoEvents = [];
   const video = await generateAsset(provider, { kind: 'video', prompt: 'a slow wave', pollEndpoint: '/videos/{id}' }, {
@@ -106,7 +114,7 @@ test('reads binary speech responses and polls video jobs', async () => {
   });
   assert.equal(video.mimeType, 'video/mp4');
   assert.equal(Buffer.from(video.data, 'base64').toString(), 'mp4');
-  assert(videoEvents.some(event=>event.phase==='headers' && event.httpStatus===200));
+  assert(videoEvents.some(event=>event.phase==='submitHeaders' && event.httpStatus===200));
   assert(videoEvents.some(event=>event.phase==='render' && event.percent===42));
   const jsonBytes = [{id:'job-1',status:'queued'},{status:'running',progress_percent:42},{status:'completed'}]
     .reduce((sum, body) => sum + Buffer.byteLength(JSON.stringify(body)), 0);

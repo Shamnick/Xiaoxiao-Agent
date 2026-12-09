@@ -739,7 +739,9 @@
               <div class="generation-fields">
                 <div class="generation-span studio-model-field"><label for="generationImageModel">生图模型</label><select id="generationImageModel" aria-describedby="generationEvidence"></select><button type="button" id="chooseImageModel" class="quiet">从服务商目录选择…</button></div>
                 <label class="generation-span">输出尺寸<select id="generationImageSize" aria-describedby="imageSpecNote"><option value="">模型默认</option></select></label>
+                <label class="generation-span" id="generationImageCustomSizeRow" hidden>自定义像素尺寸<input id="generationImageCustomSize" type="text" inputmode="numeric" maxlength="11" placeholder="例如 3072x2048" aria-describedby="imageSpecNote generationImageCustomSizeError"><small id="generationImageCustomSizeError" class="generation-custom-error" role="status" hidden></small></label>
                 <label>质量<select id="generationImageQuality" aria-describedby="imageSpecNote"><option value="">模型默认</option></select></label>
+                <label class="generation-span" id="generationImageComplexityRow" hidden>推理复杂度<select id="generationImageComplexity" aria-describedby="imageSpecNote"><option value="">模型默认</option></select></label>
                 <label>输出数量<select id="generationImageCount"><option value="1">1 张</option></select></label>
                 <p id="imageSpecNote" class="generation-span spec-note" role="status"></p>
                 <label class="generation-span">排除内容<textarea id="generationImageNegative" rows="2" maxlength="2000" placeholder="可选，例如：模糊、文字、水印…"></textarea></label>
