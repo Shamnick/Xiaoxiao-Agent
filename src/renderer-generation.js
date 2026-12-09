@@ -259,7 +259,35 @@ function formatGenerationDate(value) {
   return date.toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' });
 }
 
+function renderConversationCreations() {
+  const owner = current && 'conversation:' + current.id;
+  const rows = owner ? generationHistory.filter(item => item.creative?.scope === owner) : [];
+  const list = $('conversationCreationList');
+  const revision = JSON.stringify(rows.map(item => [item.id,item.state]));
+  if (list.dataset.revision === revision) return;
+  list.dataset.revision = revision;
+  const states = {queued:'等待中',running:'进行中',done:'已完成',failed:'失败',stopped:'已停止'};
+  list.replaceChildren(...rows.map(item => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'quiet';
+    button.dataset.requestId = item.id;
+    button.textContent = (item.kind === 'video' ? '视频' : '旁白') + ' · ' + (states[item.state] || '待核对') + ' · ' + item.prompt.slice(0,36);
+    button.title = '打开原任务 ' + item.id;
+    button.onclick = () => {
+      $('openGenerationStudio').click();
+      setGenerationTab(item.kind,creationThread(item));
+      const turn = $('creation-' + item.id);
+      if (turn) {turn.tabIndex = -1; turn.focus(); turn.scrollIntoView({block:'nearest'});}
+    };
+    return button;
+  }));
+  $('conversationCreations').hidden = !rows.length;
+  syncTaskPane();
+}
+window.addEventListener('xiaoxiao:view-changed', renderConversationCreations);
 function renderGenerationHistory() {
+  renderConversationCreations();
   const list = $('generationHistory');
   list.replaceChildren();
   const groups = new Map();
@@ -1311,6 +1339,7 @@ async function finishCreation(item, state, status, result) {
     completed.status += ' 历史保存失败：' + errorMessage(error);
   }
   Object.assign(item, completed);
+  renderConversationCreations();
   capabilityCache.clear();
   if (item.kind === 'image' && !$('generationStudio').hidden) {
     const row = providers.find(provider => provider.id === generationModelId('image'));

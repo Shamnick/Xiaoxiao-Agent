@@ -110,12 +110,13 @@ function updateStage(store, input) {
   } else {
     if (!existing || !states.has(input.state)) throw Error('创作节点状态无法关联原请求');
     if (existing.state === 'completed' && input.state !== 'completed') return publicWorkflow(row);
+    if (input.state === 'completed' && !input.output && !existing.output) throw Error('缺少创作结果回执');
     existing.state = input.state;
     existing.updatedAt = now;
     if (input.output) {
       const { sha256, bytes, mimeType } = input.output;
       if (!hash.test(sha256 || '') || !Number.isSafeInteger(bytes) || bytes < 1 ||
-          !['image/png','video/mp4','audio/mpeg','audio/wav','audio/opus'].includes(mimeType)) throw Error('创作结果回执无效');
+          !(input.stage === 'video' ? mimeType === 'video/mp4' : ['audio/mpeg','audio/wav','audio/opus'].includes(mimeType))) throw Error('创作结果回执无效');
       existing.output = { sha256, bytes, mimeType };
     }
     if (typeof input.httpStatus === 'number' && Number.isInteger(input.httpStatus)) existing.httpStatus = input.httpStatus;

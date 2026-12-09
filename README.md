@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/Shamnick/Xiaoxiao-Agent/actions/workflows/ci.yml"><img alt="Tests" src="https://github.com/Shamnick/Xiaoxiao-Agent/actions/workflows/ci.yml/badge.svg"></a>
-  <img alt="Version 0.6.25" src="https://img.shields.io/badge/version-0.6.25-584985">
+  <img alt="Version 0.6.32" src="https://img.shields.io/badge/version-0.6.32-584985">
   <img alt="Electron" src="https://img.shields.io/badge/desktop-Electron-183449">
   <img alt="macOS Apple Silicon" src="https://img.shields.io/badge/source%20tested-macOS%20Apple%20Silicon-6a8b7c">
 </p>
@@ -32,9 +32,11 @@ Xiaoxiao Agent 是一个独立开发的多模型桌面工作空间。打开本�
 
 ![对话、创作中心、设置和局部改稿的浅深色界面](docs/images/silk-workspaces.jpg)
 
-> 界面截图使用演示数据。0.6.25 在源码版通过副作用恢复回归；0.6.24 已在开发用 Apple Silicon Mac 从「应用程序」启动并验证对话交付。对外分发仍待正式签名、公证和干净设备验收。任务工具需要模型支持工具调用，视觉实验室需要支持图像输入的模型。
+> 界面截图使用演示数据。0.6.32 已在开发用 Apple Silicon Mac 从「应用程序」启动。对外分发仍待正式签名、公证和干净设备验收。任务工具需要模型支持工具调用，视觉实验室需要支持图像输入的模型。
 
 在创作中心打开「生成设置」，可以为生图、视频、语音分别选择模型或从服务商目录添加模型 ID。工作室会记住选择及该模型的自定义接口。生图页按模型目录和厂商规格展示可选尺寸与质量，并标注来源。三类工作室默认显示阶段和耗时；展开「运行详情」，可核对本轮可用的数据。文件传输与服务端生成分别计量，未报告的进度不估算。图片实收像素与明确请求的尺寸不符时，会直接在原图下方提醒。要重试旧作品，先确认当前设置，再点「用当前模型与参数重新生成这一轮」。
+
+在会话中打开「试试局部改稿」，可在预览中采纳海报，选择视频模型并确认发送。视频完成后可制作旁白。回到原会话，打开任务详情里的「关联的创作」就能定位到对应任务和结果。
 
 点开首页丝结，进入「试试局部改稿」。可以只改海报标题，比较后采纳，预览并导出 PNG 海报，再把满意的一句送到语音工作室。在 Mac 上选择系统语音即可导出 WAV。已取得任务号的视频，重启后也能从历史继续查询。生图会话里可导入参考图，也可选中历史图片继续修改，在同一画布比较并导出原图。[分期进度](docs/innovation-roadmap.md)
 

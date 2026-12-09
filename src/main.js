@@ -40,10 +40,14 @@ async function readCreativePoster(row) {
   const target = path.resolve(dataRoot, row.poster.path);
   const root = path.join(dataRoot, 'Creative') + path.sep;
   if (!target.startsWith(root)) throw Error('海报参考帧路径无效');
-  const check = await verifyFileEvidence(target, { expectedBytes:row.poster.bytes, expectedHash:row.poster.sha256 });
-  if (check.existence.status !== 'present' || check.content.status !== 'matched') throw Error('已采纳海报与本地回执不符，请重新采纳');
-  const bytes = await fs.promises.readFile(target);
-  return {data:bytes.toString('base64'),mimeType:'image/png',versionId:row.poster.versionId};
+  const handle = await fs.promises.open(target,fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    const info=await handle.stat();
+    if (!info.isFile() || info.size !== row.poster.bytes || info.size > 16 * 1024 * 1024) throw Error('已采纳海报大小异常，请重新采纳');
+    const bytes=await readSnapshot(handle,info.size);
+    if (bytes.length !== info.size || createHash('sha256').update(bytes).digest('hex') !== row.poster.sha256) throw Error('已采纳海报与本地回执不符，请重新采纳');
+    return {data:bytes.toString('base64'),mimeType:'image/png',versionId:row.poster.versionId};
+  } finally {await handle.close();}
 }
 async function beginCreativeStage(input, selected) {
   const link = input.creative;
@@ -88,7 +92,7 @@ const { replyFiles } = require('./reply-files');
 const { TEXT_FILTER, MAX_SOURCES, readTextFile, publicProject, projectSourceTool } = require('./project-sources');
 const { listSkills, parseSkill, saveSkill, validateSkillIds, skillInstructions } = require('./skills');
 const { ScheduleBook } = require('./schedules');
-const { listWorkspace, previewWorkspace, PREVIEW_LIMIT } = require('./workspace-files');
+const { listWorkspace, previewWorkspace, readSnapshot, PREVIEW_LIMIT } = require('./workspace-files');
 const { workspaceDiff } = require('./workspace-review');
 const { createWorkspaceFile, saveWorkspaceFile, workspaceAttachment } = require('./workspace-editor');
 const { searchWorkspace } = require('./workspace-search');
@@ -577,11 +581,9 @@ function proofBook(scope) {
 handle('proof:creativeList', (_, input) => CreativeWorkflows.list(store, creativeScope(input), input.brief));
 handle('proof:creativePoster', async (_, input) => {
   const row = CreativeWorkflows.getRecord(store, input?.workflowId);
-  const target = path.resolve(dataRoot, row.poster.path);
-  if (!target.startsWith(path.join(dataRoot, 'Creative') + path.sep)) throw Error('海报参考帧路径无效');
-  const check = await verifyFileEvidence(target, {expectedBytes:row.poster.bytes,expectedHash:row.poster.sha256});
-  if (check.existence.status !== 'present' || check.content.status !== 'matched') throw Error('已采纳海报与本地回执不符');
-  return 'data:image/png;base64,' + (await fs.promises.readFile(target)).toString('base64');
+  if (row.scopeKey !== creativeScope(input) || input.posterHash !== row.poster.sha256) throw Error('创作范围或海报版本已变化');
+  const poster=await readCreativePoster(row);
+  return 'data:image/png;base64,' + poster.data;
 });
 handle('proof:acceptPoster', async (_, input) => {
   const scopeKey = creativeScope(input);

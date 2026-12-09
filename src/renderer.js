@@ -608,7 +608,7 @@ compactInspector.addEventListener('change', () => {
 });
 function syncTaskPane() {
   const hasPlan = !$('taskPlan').hidden, hasDraft = !$('draftPanel').hidden, hasChanges = !$('changesPanel').hidden;
-  const available = hasPlan || hasDraft || hasChanges || !$('activityPanel').hidden;
+  const available = hasPlan || hasDraft || hasChanges || !$('activityPanel').hidden || !$('conversationCreations').hidden;
   const hasFiles = Boolean(fileScope);
   if (inspectorTab !== 'task' && !hasFiles) inspectorTab = 'task';
   if (inspectorTab === 'task' && !available && hasFiles) inspectorTab = 'files';

@@ -114,6 +114,10 @@ test('unknown or failed jobs never unlock narration and output receipts are vali
   assert.throws(() => state(store, 'video', requestVideo, 'completed', {
     output:{sha256:'bad',bytes:1,mimeType:'video/mp4'}
   }), /回执无效/);
+  assert.throws(() => state(store, 'video', requestVideo, 'completed'), /缺少创作结果回执/);
+  assert.throws(() => state(store, 'video', requestVideo, 'completed', {
+    output:{sha256:'c'.repeat(64),bytes:16,mimeType:'audio/wav'}
+  }), /回执无效/);
   state(store, 'video', requestVideo, 'failed', {httpStatus:503});
   assert.throws(() => begin(store, 'voiceover', requestVoice), /先完成/);
   assert.throws(() => begin(store, 'video', '77777777-7777-4777-8777-777777777777', {resume:true}), /可恢复/);
