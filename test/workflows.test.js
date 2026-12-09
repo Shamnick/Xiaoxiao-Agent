@@ -191,7 +191,13 @@ test('stopping a task cancels all of its concurrent analyses', async () => {
   controller.abort();
   await assert.rejects(running, { name: 'AbortError' });
   assert(signals.every(signal => signal.aborted));
-  assert.deepEqual(progress, [{ total: 2, finished: 0, failed: 0 }]);
+  assert.deepEqual(progress[0], { total: 2, finished: 0, failed: 0, timedOut: 0, canceled: 0,
+    inputLimitChars: 24000, outputLimitTokens: 1200,
+    results: [
+      { index: 1, goal: 'A', state: 'running', budget: { inputChars: 2, outputTokens: 1200, timeoutMs: 45000 } },
+      { index: 2, goal: 'B', state: 'running', budget: { inputChars: 2, outputTokens: 1200, timeoutMs: 45000 } }
+    ] });
+  assert.deepEqual(progress.at(-1).results.map(result => result.state), ['canceled', 'canceled']);
 });
 
 test('parallel analysis is limited to one ordered batch per task request', async () => {
@@ -210,4 +216,99 @@ test('parallel analysis is limited to one ordered batch per task request', async
   assert.equal(out.results[1].state, 'failed');
   assert.equal(progress.at(-1).failed, 1);
   assert.match((await tool.execute({ pieces })).error, /已进行过并行分析/);
+});
+
+test('parallel analysis returns successful evidence and records timeout and parent-canceled children', async () => {
+  const { parallelAnalysisTool } = require('../src/task-analysis');
+  const controller = new AbortController();
+  const progress = [];
+  const tool = parallelAnalysisTool({
+    signal: controller.signal,
+    timeoutMs: 45000,
+    report: state => progress.push(state),
+    analyze({ goal }, signal) {
+      if (goal === 'success') return Promise.resolve('verified finding');
+      if (goal === 'timeout') return Promise.reject(Object.assign(Error('deadline reached'), { name: 'TimeoutError' }));
+      return new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    }
+  });
+  const pieces = [
+    { goal: 'success', context: 'evidence A' },
+    { goal: 'timeout', context: 'evidence B' },
+    { goal: 'cancel', context: 'evidence C' }
+  ];
+  const running = tool.execute({ pieces });
+  for (let attempt = 0; attempt < 100 && !progress.some(row => row.results?.[1]?.state === 'timed_out'); attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 1));
+  }
+  assert.equal(progress.at(-1).results[0].state, 'completed');
+  assert.equal(progress.at(-1).results[1].state, 'timed_out');
+  assert.equal(progress.at(-1).results[2].state, 'running');
+  controller.abort();
+  await assert.rejects(running, { name: 'AbortError' });
+  const final = progress.at(-1);
+  assert.equal(final.finished, 3);
+  assert.equal(final.failed, 0);
+  assert.equal(final.timedOut, 1);
+  assert.equal(final.canceled, 1);
+  assert.deepEqual(final.results.map(({ state }) => state), ['completed', 'timed_out', 'canceled']);
+  assert.equal(final.results[0].text, 'verified finding');
+  assert.match(final.results[1].error, /超时/);
+  assert.match(final.results[2].error, /取消/);
+});
+
+test('parallel analysis enforces an aggregate context budget before starting any worker', async () => {
+  const { MAX_TOTAL_CONTEXT_CHARS, parallelAnalysisTool } = require('../src/task-analysis');
+  let started = 0;
+  const tool = parallelAnalysisTool({
+    signal: new AbortController().signal,
+    analyze: async () => { started++; return 'unexpected'; },
+    report() {}
+  });
+  const pieces = [
+    { goal: 'A', context: 'a'.repeat(8000) },
+    { goal: 'B', context: 'b'.repeat(8000) },
+    { goal: 'C', context: 'c'.repeat(8000) }
+  ];
+  assert.equal(pieces.reduce((sum, item) => sum + item.goal.length + item.context.length, 0), MAX_TOTAL_CONTEXT_CHARS + 3);
+  await assert.rejects(tool.execute({ pieces }), /总量超过 24,000/);
+  assert.equal(started, 0);
+});
+
+test('subtask output-token budget is sent as a provider request limit', async () => {
+  const { MAX_WORKER_OUTPUT_TOKENS } = require('../src/task-analysis');
+  const { config, runAgent: requestAgent } = require('../src/providers');
+  for (const kind of ['openai-compatible', 'anthropic']) {
+    let body;
+    const provider = config({ kind, name: 'budget', model: 'fixture', baseUrl: 'http://127.0.0.1:1234/v1', stream: false });
+    if (kind === 'anthropic') provider.key = 'fixture';
+    await requestAgent(provider, [{ role: 'user', content: 'Analyze this evidence' }], {
+      maxSteps: 1, maxOutputTokens: MAX_WORKER_OUTPUT_TOKENS,
+      request: async (_, options) => {
+        body = JSON.parse(options.body);
+        return kind === 'anthropic'
+          ? Response.json({ content: [{ type: 'text', text: 'finding' }], stop_reason: 'end_turn' })
+          : Response.json({ choices: [{ message: { content: 'finding' }, finish_reason: 'stop' }] });
+      }
+    });
+    assert.equal(body.max_tokens, MAX_WORKER_OUTPUT_TOKENS, `${kind} must receive an enforced output limit`);
+  }
+});
+
+test('a worker deadline aborts the model request and returns explicit timeout outcomes', async () => {
+  const { parallelAnalysisTool } = require('../src/task-analysis');
+  const signals = [];
+  const tool = parallelAnalysisTool({
+    signal: new AbortController().signal,
+    timeoutMs: 15,
+    analyze(_, signal) {
+      signals.push(signal);
+      return new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    },
+    report() {}
+  });
+  const result = await tool.execute({ pieces: [{ goal: 'A', context: '1' }, { goal: 'B', context: '2' }] });
+  assert(signals.every(signal => signal.aborted));
+  assert.deepEqual(result.results.map(item => item.state), ['timed_out', 'timed_out']);
+  assert(result.results.every(item => /超时/.test(item.error)));
 });

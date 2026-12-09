@@ -56,10 +56,11 @@ function checkFinish(reason) {
   throw Error('模型提前结束，回复未完成（' + String(reason).slice(0, 80) + '）');
 }
 
-async function turn(p,history,tools,system,signal,request,onText,onStatus,onUsage) {
+async function turn(p,history,tools,system,signal,request,onText,onStatus,onUsage,maxOutputTokens) {
   const claude=p.kind==='anthropic';
   const body={model:p.model,messages:claude?history:[...(system?[{role:'system',content:system}]:[]),...history],stream:p.stream!==false};
-  if(claude){body.max_tokens=8192;if(system)body.system=system;}
+  if(claude){body.max_tokens=maxOutputTokens || 8192;if(system)body.system=system;}
+  else if(Number.isInteger(maxOutputTokens)) body.max_tokens=maxOutputTokens;
   if(tools.length)body.tools=tools.map(t=>claude?{name:t.name,description:t.description,input_schema:t.parameters}:{type:'function',function:{name:t.name,description:t.description,parameters:t.parameters}});
   if (onUsage && !claude && body.stream) body.stream_options = { include_usage: true };
   const send = () => request(p.baseUrl+(claude?'/messages':'/chat/completions'),{

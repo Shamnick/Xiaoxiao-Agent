@@ -332,12 +332,12 @@ async function main() {
     await fs.writeFile(path.join(workspace, 'dates.md'), '# 用户同时修改了日期');
     await click('applyReviewedWrite');
     await waitText('#writeConflict', '已保留磁盘上的版本');
-    await page.waitForFunction(() => document.getElementById('activityLog').textContent.includes('1/2 项已返回'));
+    await page.waitForFunction(() => document.getElementById('activityLog').textContent.includes('1/2 项已结束'));
     assert.deepEqual([...fixture.seen.analyses].sort(), [0, 1]);
     await capture('analysis-running-light');
     fixture.failAnalyst();
     await waitText('#chat', '发布简报和复核清单');
-    await page.waitForFunction(() => document.getElementById('activityLog').textContent.includes('2/2 项已返回 · 1 项未完成'));
+    await page.waitForFunction(() => document.getElementById('activityLog').textContent.includes('2/2 项已结束 · 1 项失败'));
     await page.locator('#runningSection').waitFor({ state: 'hidden' });
     assert.equal(await fs.readFile(path.join(workspace, 'checklist.md'), 'utf8'), approvedText);
     await assert.rejects(fs.stat(path.join(workspace, 'notes.md')), { code: 'ENOENT' });

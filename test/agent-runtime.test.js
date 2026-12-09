@@ -172,6 +172,9 @@ test('source evidence is bounded, relative-only, and never persists source conte
   assert.equal(run.sources.length, MAX_SOURCE_REFERENCES);
   assert.equal(run.sources[0].path, 'docs/0.md');
   assert.equal(run.sources.at(-1).path, `docs/${MAX_SOURCE_REFERENCES + 2}.md`);
+  const capturedAt = run.sources[0].capturedAt;
+  const resumed = beginCheckpoint(1, { checkpoint: run });
+  assert.equal(resumed.sources[0].capturedAt, capturedAt);
   assert(run.sources.every(source => !Object.hasOwn(source, 'content')));
   assert.doesNotMatch(JSON.stringify(run.sources), /must not be persisted/);
 });

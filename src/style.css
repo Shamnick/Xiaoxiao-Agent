@@ -362,6 +362,16 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
 .draft-metadata { margin: 0 0 4px; color: var(--muted); font-size: 12px; }
 #activityLog { max-height: 290px; overflow: auto; }
 #activityLog > li { padding-block: 5px; }
+.analysis-progress { grid-column: 2; min-width: 0; margin-top: 3px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.analysis-progress > summary { padding: 7px 9px; color: var(--muted); cursor: pointer; font-size: 11px; }
+.analysis-progress-budget { margin: 0; padding: 0 9px 6px; color: var(--muted); font-size: 10px; }
+.analysis-progress-results { display: grid; gap: 5px; max-height: 220px; margin: 0 !important; padding: 0 8px 8px !important; overflow: auto; list-style: none !important; }
+.analysis-progress-results > li { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; padding: 7px; border-radius: 6px; background: var(--subtle); overflow-wrap: anywhere; font-size: 11px; }
+.analysis-progress-results > li::before { display: none !important; }
+.analysis-progress-results strong { font-size: 11px; font-weight: 620; }
+.analysis-progress-results p { margin: 0; color: var(--text); font-size: 11px; line-height: 1.5; white-space: pre-wrap; }
+.analysis-progress-results small { color: var(--muted); }
+.analysis-progress-results > li[data-status="timed_out"], .analysis-progress-results > li[data-status="failed"], .analysis-progress-results > li[data-status="canceled"] { border-inline-start: 2px solid var(--pending); }
 .source-evidence-block { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
 .source-evidence-block h4 { margin: 0; color: var(--muted); font-size: 11px; font-weight: 650; }
 #sourceEvidence { max-height: 210px; overflow: auto; }

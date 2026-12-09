@@ -161,8 +161,11 @@ async function dispatchBatch(calls, registry, signal, onEvent, pullUpdate, failu
 }
 
 async function driveAgent(turn, p, messages, {
-  tools = [], system = '', signal, request = fetch, onEvent = () => {}, maxSteps = 12, takeUserUpdate = () => '', setInterrupt = () => {}, onMetric, operationJournal
+  tools = [], system = '', signal, request = fetch, onEvent = () => {}, maxSteps = 12, maxOutputTokens, takeUserUpdate = () => '', setInterrupt = () => {}, onMetric, operationJournal
 } = {}) {
+  if (maxOutputTokens !== undefined && (!Number.isInteger(maxOutputTokens) || maxOutputTokens < 1 || maxOutputTokens > 8192)) {
+    throw Error('模型单次输出预算无效');
+  }
   const ajv = new Ajv({ strict: false, allErrors: true });
   const registry = new Map(tools.map(t => [t.name, { ...t, validate: ajv.compile(t.parameters) }]));
   const journal = operationJournal && { ...operationJournal, currentOperations: new Map() };
@@ -211,7 +214,7 @@ async function driveAgent(turn, p, messages, {
           onText(text);
         },
         message => { if (!inferenceSignal.aborted) status(message); },
-        onMetric && ((usage, complete, preview) => onMetric({ kind: preview ? 'preview' : 'usage', usage, complete, elapsedMs: performance.now() - start })))
+        onMetric && ((usage, complete, preview) => onMetric({ kind: preview ? 'preview' : 'usage', usage, complete, elapsedMs: performance.now() - start })), maxOutputTokens)
         .finally(() => { if (onMetric && start !== undefined) onMetric({ kind: 'settled', elapsedMs: performance.now() - start }); });
     };
     setInterrupt(() => inference.abort());

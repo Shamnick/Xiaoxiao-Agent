@@ -21,7 +21,7 @@ function main() {
     const env = {...process.env, TMPDIR:tmp, XIAOXIAO_SMOKE_EXECUTABLE:executable};
     delete env.XIAOXIAO_SMOKE_QA_DIR;
     execFileSync('/usr/bin/swift', [path.join(__dirname, 'check-mac-window.swift'), bundle], {env, stdio:'inherit'});
-    for (const suite of ['context-smoke.cjs', 'proof-studio-smoke.cjs', 'chat-delivery-smoke.cjs']) {
+    for (const suite of ['context-smoke.cjs', 'task-analysis-smoke.cjs', 'proof-studio-smoke.cjs', 'chat-delivery-smoke.cjs']) {
       execFileSync(process.execPath, [path.join(__dirname, suite)], {env, stdio:'inherit'});
     }
   } finally {

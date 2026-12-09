@@ -1068,7 +1068,8 @@ function renderActivity() {
   const last = current?.messages?.at(-1);
   const journal = run?.tools || last?.runTools || last?.recovery?.tools || [];
   const sources = run?.sources || last?.sources || last?.recovery?.sources || [];
-  $('activityLog').replaceChildren(...journal.map(tool => {
+  const expandedAnalyses = new Set([...$('activityLog').querySelectorAll('.analysis-progress[open]')].map(node => node.dataset.toolIndex));
+  $('activityLog').replaceChildren(...journal.map((tool, toolIndex) => {
     const item = document.createElement('li');
     const title = document.createElement('span');
     title.textContent = toolLabels[tool.name] || tool.name;
@@ -1081,14 +1082,52 @@ function renderActivity() {
     }
     const status = document.createElement('small');
     if (tool.progress) {
-      const { finished, total, failed } = tool.progress;
-      status.textContent = `${finished}/${total} 项已返回${failed ? ` · ${failed} 项未完成` : ''}${!tool.finished && !run ? ' · 已中断' : ''}`;
+      const { finished, total, failed, timedOut = 0, canceled = 0 } = tool.progress;
+      status.textContent = `${finished}/${total} 项已结束${failed ? ` · ${failed} 项失败` : ''}${timedOut ? ` · ${timedOut} 项超时` : ''}${canceled ? ` · ${canceled} 项取消` : ''}${!tool.finished && !run ? ' · 已中断' : ''}`;
     } else {
       const completed = tool.name === 'write_file' && tool.workspaceFile ? '已写入' : '已返回';
       status.textContent = toolOutcomes[tool.outcome] || (tool.finished ? completed : run ? '处理中' : '结果未确认');
     }
     item.dataset.status = tool.outcome || (tool.finished ? 'completed' : run ? 'in_progress' : 'pending');
     item.append(title, status);
+    if (Array.isArray(tool.progress?.results)) {
+      const details = document.createElement('details');
+      details.className = 'analysis-progress';
+      details.dataset.toolIndex = String(toolIndex);
+      details.open = expandedAnalyses.has(details.dataset.toolIndex);
+      const summary = document.createElement('summary');
+      summary.textContent = `子任务结果 · ${tool.progress.finished}/${tool.progress.total}`;
+      const budget = document.createElement('p');
+      budget.className = 'analysis-progress-budget';
+      budget.textContent = `本批输入上限 ${Number(tool.progress.inputLimitChars).toLocaleString('zh-CN')} 字符 · 单项输出上限 ${tool.progress.outputLimitTokens} tokens`;
+      const results = document.createElement('ol');
+      results.className = 'analysis-progress-results';
+      const stateLabels = { pending: '排队中', running: '分析中', completed: '已完成', failed: '未完成', timed_out: '已超时', canceled: '已取消' };
+      for (const result of tool.progress.results) {
+        const row = document.createElement('li');
+        row.dataset.status = result.state;
+        const heading = document.createElement('strong');
+        heading.textContent = `${result.index}. ${result.goal} · ${stateLabels[result.state] || '状态未知'}`;
+        row.append(heading);
+        if (result.budget) {
+          const limit = document.createElement('small');
+          limit.textContent = `输入 ${result.budget.inputChars.toLocaleString('zh-CN')} 字符 · 输出 ≤${result.budget.outputTokens} tokens · 等待 ${Math.ceil(result.budget.timeoutMs / 1000)} 秒`;
+          row.append(limit);
+        }
+        if (result.text) {
+          const finding = document.createElement('p');
+          finding.textContent = result.text;
+          row.append(finding);
+        } else if (result.error) {
+          const reason = document.createElement('small');
+          reason.textContent = result.error;
+          row.append(reason);
+        }
+        results.append(row);
+      }
+      details.append(summary, budget, results);
+      item.append(details);
+    }
     return item;
   }));
   $('sourceEvidence').replaceChildren(...sources.map(source => {
