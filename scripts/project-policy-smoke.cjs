@@ -71,6 +71,32 @@ const {once} = require('node:events');
     await page.evaluate(()=>nova.policy.clear('A'));
     await page.evaluate(()=>nova.policy.export('A'));
     assert.deepEqual(JSON.parse(await fs.readFile(target,'utf8')),[]);
-    console.log('PASS: two project policies; forbidden text, media and tools, revoked approval, redacted admin export and deletion.');
+
+    policy.projects.B.roles.reviewer = {models:[], tools:[]};
+    policy.projects.B.users[username] = 'reviewer';
+    store.write('managed-policy', policy);
+    await page.evaluate(() => nova.policy.export('B'));
+    const projectB = JSON.parse(await fs.readFile(target, 'utf8'));
+    assert(projectB.some(row => row.event === 'modelDenied'));
+    assert(!projectB.some(row => row.event === 'approvalExpired'));
+    await assert.rejects(page.evaluate(() => nova.policy.clear('B')), /管理员/);
+
+    // The role may change while a native save dialog is waiting for the user.
+    await app.evaluate(({dialog}) => {
+      dialog.showSaveDialog = () => new Promise(resolve => {
+        globalThis.finishAuditDialog = resolve;
+        console.info('reviewer-export-dialog-opened');
+      });
+    });
+    const opened = app.waitForEvent('console', {predicate:msg => msg.text() === 'reviewer-export-dialog-opened', timeout:10000});
+    const denied = assert.rejects(page.evaluate(() => nova.policy.export('B')), /角色/);
+    await opened;
+    policy.projects.B.users[username] = 'member';
+    store.write('managed-policy', policy);
+    const revokedTarget = path.join(dir, 'revoked.json');
+    await app.evaluate((_, filePath) => globalThis.finishAuditDialog({canceled:false, filePath}), revokedTarget);
+    await denied;
+    await assert.rejects(fs.stat(revokedTarget), {code:'ENOENT'});
+    console.log('PASS: two isolated audit histories, admin and reviewer exports, denied member export, reviewer deletion denied and export revoked during file selection; model, tool and approval restrictions passed.');
   } finally {await app?.close();server.closeAllConnections();server.close();await fs.rm(dir,{recursive:true,force:true});}
 })().catch(e=>{console.error(e);process.exitCode=1;});
