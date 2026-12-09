@@ -21,7 +21,9 @@
     "build:renderer": "node scripts/build-renderer.cjs",
     "release:mac": "node scripts/release-mac.cjs",
     "beta:report": "node scripts/beta-report.cjs",
-    "test:installed:mac": "node scripts/installed-mac-smoke.cjs"
+    "test:installed:mac": "node scripts/installed-mac-smoke.cjs",
+    "eval:brief": "node scripts/phase-two-model-qa.cjs --source",
+    "eval:report": "node scripts/evaluation-report.cjs"
   },
   "devDependencies": {
     "@codemirror/commands": "6.11.1",

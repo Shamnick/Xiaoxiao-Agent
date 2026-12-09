@@ -82,6 +82,11 @@ async function instrument({app, safeStorage, dialog, shell}, opts) {
     globalThis.qaRemaining = usage.quota?.remaining;
     return typeof usage.quota?.used === 'number' ? usage.quota.used : null;
   };
+  const rename = io.promises.rename.bind(io.promises);
+  io.promises.rename = async (from,to) => {
+    await rename(from,to);
+    if (to === output) io.appendFileSync(output+'.writes','1\n');
+  };
   const before = live ? await getUsage() : null;
   let calls=0, firstRequestAt=null, firstResponseAt=null, saveCount=0, opened=false;
   globalThis.qaStats=()=>({calls,saveCount,opened,firstRequestAt,httpHeadersMs:firstResponseAt && firstResponseAt-firstRequestAt});
@@ -151,7 +156,7 @@ async function main() {
   const reportDir=await fs.mkdtemp(path.join(reportRoot,'run-'));
   const ledger=path.join(reportDir,'requests.jsonl');
   await fs.writeFile(ledger,'',{mode:0o600,flag:'wx'});
-  const report={model,mode:live?'live':'fixture',build:sourceBuild?'source':'packaged',cases:[],requests:0};
+  const report={schema:1,suite:'workshop-pdf-v1',protocol:'openai-compatible',modelVersion:live?null:'fixture-v1',model,mode:live?'live':'fixture',build:sourceBuild?'source':'packaged',cases:[],requests:0};
   const unitRate=Number(process.env.XIAOXIAO_QA_CNY_PER_UNIT_CEILING);
   const expectedUnit=process.env.XIAOXIAO_QA_BILLING_UNIT;
   const costBoundFen = Number(process.env.XIAOXIAO_QA_MAX_FEN_PER_REQUEST || 0);
@@ -256,7 +261,7 @@ async function main() {
         assert.deepEqual(last.artifacts || [],[]);
         assert.deepEqual(await fs.readdir(files),[]);
       }else{
-        assert.deepEqual(await fs.readdir(files),['workshop.pdf']);
+        assert.deepEqual((await fs.readdir(files)).filter(file=>file!=='workshop.pdf.writes'),['workshop.pdf']);
         Object.assign(result,inspectPdf(output,name==='redirect'));
         await page.locator('#chat .assistant').last().getByRole('button',{name:'打开 · workshop.pdf',exact:true}).click();
         if(name==='recover'){
@@ -276,6 +281,11 @@ async function main() {
     report.error=String(error.message).split('\n')[0].slice(0,240);
     throw error;
   }finally{
+    for (const sample of report.cases) {
+      const bytes = await fs.readFile(path.join(reportDir,sample.name,'workshop.pdf.writes'),'utf8').catch(e=>{if(e.code==='ENOENT')return '';throw e;});
+      sample.installedFiles = bytes.split('\n').filter(Boolean).length;
+    }
+    report.summary = require('./evaluation-report.cjs').aggregate([report]);
     report.requests=(await fs.readFile(ledger,'utf8')).trim().split('\n').filter(Boolean).length;
     await fs.writeFile(path.join(reportDir,'report.json'),JSON.stringify(report,null,2)+'\n');
     console.log(reportDir, report.cases.filter(x=>x.passed).length+'/'+scenarioNames.length,'cases;',report.requests,'transport requests;',report.mode);
