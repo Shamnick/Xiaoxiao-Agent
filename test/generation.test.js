@@ -65,22 +65,78 @@ test('passes speech speed to the speech generation request', async () => {
 
 test('reads binary speech responses and polls video jobs', async () => {
   let calls = 0;
+  const audioEvents = [];
   const audio = await generateAsset(provider, { kind: 'audio', prompt: 'hello', format: 'mp3' }, {
+    onStatus:event=>audioEvents.push(event),
     request: async () => new Response(Buffer.from('audio'), { headers: { 'content-type': 'audio/mpeg' } })
   });
   assert.equal(audio.mimeType, 'audio/mpeg');
+  assert(audioEvents.some(event=>event.phase==='headers' && event.httpStatus===200));
+  assert(audioEvents.some(event=>event.phase==='asset' && event.bytes===5 && event.partBytes===5 && event.partTotal===null));
+  const videoEvents = [];
   const video = await generateAsset(provider, { kind: 'video', prompt: 'a slow wave', pollEndpoint: '/videos/{id}' }, {
     pollDelayMs: 0,
+    onStatus:event=>videoEvents.push(event),
     request: async (url, options) => {
       calls++;
-      if (calls === 1) return Response.json({ id: 'job-1', status: 'queued' });
-      assert.equal(url, 'http://127.0.0.1:3456/v1/videos/job-1');
-      assert.equal(options.headers.authorization, undefined);
-      return Response.json({ status: 'completed', data: [{ b64_json: Buffer.from('mp4').toString('base64') }] });
+      if (calls === 1) {
+        assert.equal(options.method, 'POST');
+        return Response.json({ id: 'job-1', status: 'queued' });
+      }
+      if (calls === 2 || calls === 3) {
+        assert.equal(url, 'http://127.0.0.1:3456/v1/videos/job-1');
+        assert.equal(options.headers.authorization, undefined);
+        if (calls === 2) return Response.json({ status: 'running', progress_percent:42 });
+        return Response.json({ status: 'completed' });
+      }
+      assert.equal(url, 'http://127.0.0.1:3456/v1/videos/job-1/content');
+      return new Response(Buffer.from('mp4'), {headers:{'content-type':'video/mp4'}});
     }
   });
   assert.equal(video.mimeType, 'video/mp4');
   assert.equal(Buffer.from(video.data, 'base64').toString(), 'mp4');
+  assert(videoEvents.some(event=>event.phase==='headers' && event.httpStatus===200));
+  assert(videoEvents.some(event=>event.phase==='render' && event.percent===42));
+  const jsonBytes = [{id:'job-1',status:'queued'},{status:'running',progress_percent:42},{status:'completed'}]
+    .reduce((sum, body) => sum + Buffer.byteLength(JSON.stringify(body)), 0);
+  assert.equal(videoEvents.at(-1).phase, 'asset');
+  assert.equal(videoEvents.at(-1).partBytes, 3);
+  assert.equal(videoEvents.at(-1).bytes, jsonBytes + 3);
+  assert.equal(videoEvents.at(-1).partTotal, null);
+});
+
+test('a failed video poll reports the real HTTP status without inventing a render percentage', async () => {
+  const events = [];
+  const replies = [Response.json({id:'job-2'}),Response.json({status:'running',progress:0.42}),new Response(null,{status:503})];
+  await assert.rejects(generateAsset(provider,{kind:'video',prompt:'clip'},{
+    onStatus:event=>events.push(event), pollDelayMs:0, request:async()=>replies.shift()
+  }), /HTTP 503/);
+  assert.equal(events.find(e=>e.phase==='render').percent,null);
+  assert.equal(events.at(-1).httpStatus,503);
+  assert.deepEqual(events.filter(e=>e.attempt).map(e=>e.attempt),[1,2]);
+});
+
+test('request metrics use the submitted advanced parameters, never the prompt or arbitrary options', async () => {
+  const events = [];
+  await generateAsset(provider,{kind:'video',prompt:'clip',duration:5,options:{seconds:9,size:'720x1280',extra:'private'}},{
+    onStatus:event=>events.push(event),request:async()=>new Response('video',{headers:{'content-type':'video/mp4'}})
+  });
+  assert.deepEqual(events.find(e=>e.phase==='submit').parameters,{size:'720x1280',seconds:9});
+});
+
+test('interrupted response still reports the bytes read before the stream failed', async () => {
+  const events = [];
+  let sent = false;
+  const stream = new ReadableStream({pull(c) {
+    if (sent) return c.error(Error('connection lost'));
+    sent = true;
+    c.enqueue(new Uint8Array(7));
+  }});
+  await assert.rejects(generateAsset(provider, {kind:'audio',prompt:'hello'}, {
+    onStatus:e=>events.push(e), request:async()=>new Response(stream,{headers:{'content-type':'audio/mpeg'}})
+  }), /connection lost/);
+  assert.equal(events.at(-1).bytes,7);
+  assert.equal(events.at(-1).partTotal,null);
 });
 
 test('rejects invalid relative generation paths', async () => {

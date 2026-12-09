@@ -64,6 +64,7 @@ async function run() {
   let app, png, variants;
   const requests = [];
   const edits = [];
+  let firstVideoPolls = 0;
   let releaseFirst;
   const firstResponse = new Promise(resolve => { releaseFirst = resolve; });
   const imagePrompts = [], videoPrompts = [], audioPrompts = [];
@@ -117,6 +118,9 @@ async function run() {
     }
     if (req.url === '/v1/videos/fixture-video') {
       res.writeHead(200, { 'content-type': 'application/json' });
+      if (videoPrompts.length === 1 && ++firstVideoPolls <= 2) {
+        return res.end(JSON.stringify(firstVideoPolls === 1 ? {status:'running',progress_percent:42} : {status:'running'}));
+      }
       return res.end(JSON.stringify({ status: 'completed' }));
     }
     if (req.url === '/v1/videos/fixture-video/content') {
@@ -181,11 +185,8 @@ async function run() {
     assert.match(await page.locator('#generationImageModel option:checked').textContent(), /gpt-image-fixture/);
     assert.equal(await page.locator('#modelSelect').inputValue(), chatModel);
     await page.locator('#generationImageModel').selectOption('fixture-vision');
-    await page.locator('#generationPreset').click();
-    await page.locator('#generationPresetMenu:popover-open').waitFor();
-    assert.equal(await page.locator('#generationPresetMenu button').count(), 4);
-    await page.locator('#generationPresetMenu button').first().click();
-    assert.match(await page.locator('#generationImagePrompt').inputValue(), /产品摄影/);
+    assert(await page.locator('#generationPreset').isHidden());
+    assert(await page.locator('#generationPromptEnhance').isHidden());
     await page.locator('#generationFocus').click();
     assert.equal(await page.locator('#generationStudio').evaluate(dialog => dialog.classList.contains('generation-focus')), true);
     await page.locator('#generationFocus').click();
@@ -197,15 +198,24 @@ async function run() {
     await page.locator('#runGeneration').click();
     const live = page.locator('.creation-telemetry');
     await live.getByText('等待服务响应', {exact:true}).waitFor();
-    const timer = live.locator('[data-metric="0"] dd');
+    assert.equal(await live.locator('details').evaluate(el => el.open), false);
+    const timer = live.locator('.telemetry-time');
     const initialTime = await timer.textContent();
-    await page.waitForFunction(t => document.querySelector('.creation-telemetry dd')?.textContent !== t, initialTime);
+    await page.waitForFunction(t => document.querySelector('.creation-telemetry .telemetry-time')?.textContent !== t, initialTime);
     assert.equal(await live.locator('progress').getAttribute('value'), null);
     if (qa) await page.screenshot({path:path.join(qa,'image-live-metrics.png'), scale:'css'});
+    await live.locator('summary').press('Enter');
+    await live.getByText('3840x2160 · 质量 high',{exact:true}).waitFor();
     releaseFirst();
     await page.locator('.generation-result').waitFor();
     await live.getByText('生成完成', {exact:true}).waitFor();
-    assert.equal(await live.locator('[data-metric="2"] dd').textContent(), '200');
+    await page.getByText('图片已收到，可查看原图或导出。',{exact:true}).waitFor();
+    assert.equal(await live.locator('details').evaluate(el => el.open), true);
+    assert.equal(await live.locator('dt').filter({hasText:'最近 HTTP 状态'}).locator('..').locator('dd').textContent(), '200');
+    await live.locator('summary').press('Space');
+    assert.equal(await live.locator('details').evaluate(el => el.open), false);
+    await page.getByText('尺寸不符 · 请求 3840 × 2160，实收 560 × 440',{exact:true}).waitFor();
+    if (qa) await page.screenshot({path:path.join(qa,'image-received-dimensions.png'),scale:'css'});
     await page.getByText('560 × 440 · PNG', {exact:true}).waitFor();
     assert.equal(await page.locator('.generation-result').getAttribute('alt'), '生成的图片 1');
     assert.equal(await page.locator('.generation-result').evaluate(image => image.naturalWidth), 560);
@@ -300,9 +310,21 @@ async function run() {
     assert.equal((await fs.readdir(path.join(exportDirectory, batchFolders[0]))).length, 2);
 
     await page.locator('#generationTabVideo').click();
+    await page.locator('#generationPreset').click();
+    await page.locator('#generationPresetMenu:popover-open').waitFor();
+    assert.equal(await page.locator('#generationPresetMenu button').count(), 4);
+    await page.locator('#generationPresetMenu button').first().click();
+    assert.match(await page.locator('#generationVideoPrompt').inputValue(), /电影感短片/);
     await page.locator('#generationVideoModel').selectOption('fixture-vision');
     await page.locator('#generationVideoPrompt').fill('海浪慢慢涌向岸边');
     await page.locator('#runGeneration').click();
+    const videoCard = page.locator('.creation-telemetry');
+    await videoCard.locator('summary').press('Enter');
+    await videoCard.getByText('服务端生成 · 42%', {exact:true}).waitFor();
+    await videoCard.getByText('服务商进度', {exact:true}).waitFor();
+    await videoCard.getByText('服务端生成', {exact:true}).waitFor();
+    assert.equal(await videoCard.locator('progress').getAttribute('value'), null);
+    assert.equal(await videoCard.getByText('服务商进度', {exact:true}).count(), 0);
     try { await page.locator('video.generation-result').waitFor(); }
     catch (error) {
       console.error('Video generation diagnostics:', await page.locator('#generationStatus').textContent(), requests, errors);

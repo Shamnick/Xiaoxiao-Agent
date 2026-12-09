@@ -1,59 +1,81 @@
 'use strict';
 
 const creationMetrics = (() => {
-  const labels = {prepare:'准备请求', submit:'等待服务响应', headers:'收到响应头', receive:'接收接口响应', asset:'下载图像', render:'服务端生成', pollReceive:'读取任务状态'};
+  const labels = {
+    prepare:'准备请求', submit:'等待服务响应', headers:'已收到响应头', receive:'接收服务响应',
+    asset:'接收生成文件', render:'服务端生成', pollReceive:'读取任务状态', query:'查询任务状态', resume:'连接原视频任务', cancel:'请求取消原任务',
+    download:'下载生成文件', synthesize:'本机合成语音'
+  };
   function duration(ms) {
+    if (!Number.isFinite(ms) || ms < 0) return null;
     if (ms < 10000) return (ms / 1000).toFixed(1) + ' 秒';
     const secs = Math.floor(ms / 1000);
     return secs < 60 ? secs + ' 秒' : Math.floor(secs / 60) + ' 分 ' + secs % 60 + ' 秒';
   }
   function bytes(n) {
+    if (!Number.isFinite(n) || n < 0) return null;
     if (n < 1024) return n + ' B';
     return n < 1048576 ? (n / 1024).toFixed(1) + ' KiB' : (n / 1048576).toFixed(1) + ' MiB';
+  }
+  function requestSummary(m) {
+    if (!m.parameters) return null;
+    const {size, quality, n, seconds, response_format, speed} = m.parameters;
+    return [size, quality && '质量 ' + quality, n != null && n + ' 张', seconds != null && seconds + ' 秒',
+      response_format && String(response_format).toUpperCase(), speed != null && speed + '×'].filter(Boolean).join(' · ') || null;
   }
   function create(item) {
     const card = document.createElement('section');
     card.className = 'creation-telemetry';
-    card.setAttribute('aria-label', '本轮实测');
-    // Fixed markup only. Provider and model data are always set via textContent.
-    card.innerHTML = '<header><strong class="telemetry-phase"></strong><span class="telemetry-model"></span></header><progress aria-label="当前响应传输进度"></progress><dl></dl>';
-    card.querySelector('.telemetry-model').textContent = item.modelLabel || '';
+    card.setAttribute('aria-label', '本轮运行数据');
+    card.innerHTML = '<header><strong class="telemetry-phase"></strong><span class="telemetry-time" aria-label="本轮耗时"></span></header><progress></progress><details><summary>运行详情</summary><p class="telemetry-source"></p><dl></dl></details>';
+    card.querySelector('.telemetry-source').textContent = item.metrics.local ? 'Mac 系统语音 · 本机合成，无需网络。' :
+      '耗时与读取字节由本机测量；服务端进度仅在接口明确返回时显示。';
     return card;
   }
   function update(item, elapsed) {
     const card = document.getElementById('creation-' + item.id)?.querySelector('.creation-telemetry');
     if (!card) return;
-    const m = item.metrics;
+    const m = item.metrics || {};
     const live = item.state === 'running';
-    const part = live && ['receive','asset'].includes(m.phase) && m.partTotal > 0;
+    const transfer = live && ['receive','asset','pollReceive'].includes(m.phase) && Number.isFinite(m.partTotal) && m.partTotal > 0 && Number.isFinite(m.partBytes) && m.partBytes <= m.partTotal;
+    const serverPercent = live && m.phase === 'render' && Number.isFinite(m.percent) && m.percent >= 0 && m.percent <= 100;
     const heading = card.querySelector('strong');
+    const outcome = m.operation === 'resume' ? {done:'已取回原视频',failed:'查询原任务失败',stopped:'已停止查询'} :
+      m.operation === 'cancel' ? {stopped:item.receipt === 'canceled' ? '服务端已确认取消' : '取消尚未确认',failed:'取消请求失败'} :
+      {done:'生成完成', failed:'生成失败', stopped:'已停止'};
     const status = live ? labels[m.phase] || '处理中' :
-      ({done:'生成完成', failed:'生成失败', stopped:'已停止'})[item.state] || '运行记录';
-    const serverPercent = live && m.phase === 'render' && m.percent != null;
-    const title = serverPercent ? status + ' · ' + m.percent + '%' : part ? status + ' · ' + Math.floor(m.partBytes / m.partTotal * 100) + '%' : status;
+      outcome[item.state] || '运行记录';
+    const title = serverPercent ? `${status} · ${m.percent}%` : transfer ? `${status} · ${Math.floor(m.partBytes / m.partTotal * 100)}%` : status;
     if (heading.textContent !== title) heading.textContent = title;
+    const time = card.querySelector('.telemetry-time');
+    const timeText = duration(live ? elapsed : m.elapsed);
+    if (time.textContent !== (timeText || '')) time.textContent = timeText || '';
     const progress = card.querySelector('progress');
     progress.hidden = !live;
-    progress.setAttribute('aria-label', serverPercent ? '服务端生成进度' : '当前响应传输进度');
+    progress.setAttribute('aria-label', serverPercent ? '服务商报告的生成进度' : transfer ? '本机测量的响应传输进度' : m.local ? '本机正在处理' : '等待任务状态更新');
     if (serverPercent) { progress.max = 100; progress.value = m.percent; }
-    else if (part) { progress.max = m.partTotal; progress.value = m.partBytes; }
+    else if (transfer) { progress.max = m.partTotal; progress.value = m.partBytes; }
     else progress.removeAttribute('value');
+
+    const started = Number.isFinite(m.startedAt) ? new Date(m.startedAt).toLocaleTimeString('zh-CN', {hour12:false}) : null;
     const values = [
-      ['本轮耗时', live ? duration(elapsed) : m.elapsed != null ? duration(m.elapsed) : null],
-      ['响应头耗时', m.headersMs != null ? duration(m.headersMs) : null],
-      ['HTTP', m.httpStatus],
-      ['累计接收', m.received != null ? bytes(m.received) : null],
-      ['输出', m.outputs != null ? m.outputs + ' 张 · ' + bytes(m.outputBytes) : null],
-      ['服务端 tokens', m.tokens],
-      ['状态查询', m.attempt ? m.attempt + ' 次' : null],
-      ['开始时间', new Date(m.startedAt).toLocaleTimeString('zh-CN', {hour12:false})],
-      ['请求尺寸', item.fields?.generationImageSize || '模型默认'],
-      ['排队用时', m.queuedMs >= 500 ? duration(m.queuedMs) : null]
+      ['执行方式', m.local ? '本机语音' : ({generate:'生成',resume:'查询原视频',cancel:'取消原视频'})[m.operation]],
+      ['启动至首个响应头', duration(m.headersMs)],
+      ['最近 HTTP 状态', m.httpStatus],
+      ['累计读取响应体', bytes(m.received)],
+      ['服务商进度', serverPercent ? `${m.percent}%` : null],
+      ['服务端 tokens', Number.isSafeInteger(m.tokens) ? m.tokens : null],
+      ['状态查询', Number.isSafeInteger(m.attempt) && m.attempt > 0 ? `${m.attempt} 次` : null],
+      ['开始时间 · 本机', started],
+      ['模型', m.local ? null : item.modelLabel],
+      [m.local ? '合成参数' : '请求参数', requestSummary(m)],
+      ['排队用时 · 本机', duration(m.queuedMs)],
+      ['输出文件', Number.isSafeInteger(m.outputs) ? `${m.outputs} 个 · ${bytes(m.outputBytes) || '大小未知'}` : null]
     ];
     const dl = card.querySelector('dl');
     for (const [i, [label, value]] of values.entries()) {
-      if (value == null) continue;
       let cell = dl.querySelector('[data-metric="' + i + '"]');
+      if (value == null) { cell?.remove(); continue; }
       if (!cell) {
         cell = document.createElement('div');
         cell.dataset.metric = i;

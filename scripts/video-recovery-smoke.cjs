@@ -95,8 +95,15 @@ async function waitForNetworkEvent(event, label) {
     complete = true;
     page = await launch();
     await page.locator('#generationHistory button').filter({hasText:'恢复验证'}).click();
+    await page.evaluate(() => {
+      const item = generationHistory.find(row => row.prompt === '恢复验证');
+      item.createdAt -= 86400000;
+    });
     await page.getByRole('button',{name:'继续查询原视频'}).click();
     await page.locator('.creation-turn video').waitFor();
+    await page.getByText('已取回原视频',{exact:true}).waitFor();
+    const queuedMs = await page.evaluate(() => generationHistory.find(row => row.prompt === '恢复验证').metrics.queuedMs);
+    assert(queuedMs >= 0 && queuedMs < 60000, 'Recovery queue time must not include the previous day');
     const output = path.join(dir,'恢复的视频.mp4');
     await app.evaluate(({dialog},file)=>{dialog.showSaveDialog=async()=>({canceled:false,filePath:file});},output);
     await page.locator('#saveGeneration').click();
@@ -145,7 +152,7 @@ async function waitForNetworkEvent(event, label) {
     const started = new Promise(resolve => { heldQuery = resolve; });
     const stopped = new Promise(resolve => { closedQuery = resolve; });
     await retry.click();
-    await turn.filter({hasText:'正在查询视频任务 · 第 1 次'}).waitFor();
+    await page.locator('.telemetry-phase').getByText('查询任务状态',{exact:true}).waitFor();
     await waitForNetworkEvent(started, 'status GET');
     await page.locator('#cancelGeneration').click();
     await turn.filter({hasText:'已停止本机等待'}).waitFor();

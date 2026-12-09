@@ -41,6 +41,7 @@ async function readLimited(response, limit, label, report) {
       }
     }
   } catch (error) {
+    report?.(total, length);
     await reader.cancel().catch(() => {});
     throw error;
   } finally {
@@ -50,8 +51,8 @@ async function readLimited(response, limit, label, report) {
   return Buffer.concat(chunks, total);
 }
 
-async function jsonResponse(response, limit = MAX_JSON) {
-  const raw = await readLimited(response, limit, '生成服务响应');
+async function jsonResponse(response, limit = MAX_JSON, report) {
+  const raw = await readLimited(response, limit, '生成服务响应', report);
   try { return JSON.parse(raw.toString('utf8')); }
   catch { throw Error('生成服务返回的 JSON 无法解析'); }
 }
@@ -62,6 +63,25 @@ async function mediaBytes(response, label, report) {
   return bytes;
 }
 
+// One counter per local attempt, including submission, polls and asset reads.
+function mediaObservation(onStatus) {
+  let received = 0;
+  const messages = {receive:'正在接收服务响应', asset:'正在接收生成文件', pollReceive:'正在读取任务状态'};
+  return {
+    headers(response, phase = 'headers') {
+      onStatus({phase, text:'已收到服务响应头', httpStatus:response.status});
+    },
+    transfer(phase) {
+      const previous = received;
+      return (partBytes, total) => {
+        received = previous + partBytes;
+        onStatus({phase, text:messages[phase], bytes:received, partBytes,
+          partTotal:Number.isSafeInteger(total) && total > 0 && total >= partBytes ? total : null});
+      };
+    }
+  };
+}
+
 function base64Asset(data, mimeType, filename) {
   if (typeof data !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) throw Error('生成服务返回了无效的 base64 数据');
   const bytes = Buffer.from(data, 'base64');
@@ -69,13 +89,14 @@ function base64Asset(data, mimeType, filename) {
   return { data: bytes.toString('base64'), mimeType, filename };
 }
 
-async function urlAsset(url, mimeType, filename, signal, request, transfer) {
+async function urlAsset(url, mimeType, filename, signal, request, observer) {
   let parsed;
   try { parsed = new URL(url); } catch { throw Error('生成服务返回了无效的资源地址'); }
   if (!['http:', 'https:'].includes(parsed.protocol)) throw Error('生成服务返回了不支持的资源地址');
   const response = await request(parsed.href, { signal, redirect: 'follow' });
-  if (!response.ok) throw Error(`读取生成结果失败 HTTP ${response.status}`);
-  const data = await mediaBytes(response, '生成结果', transfer?.('asset'));
+  observer.headers(response, 'download');
+  if (!response.ok) { await response.body?.cancel(); throw Error(`读取生成结果失败 HTTP ${response.status}`); }
+  const data = await mediaBytes(response, '生成结果', observer.transfer('asset'));
   return { data: data.toString('base64'), mimeType: mimeType || response.headers.get('content-type') || 'application/octet-stream', filename };
 }
 
@@ -108,11 +129,11 @@ function responseAssets(payload, kind) {
   return asset ? [asset] : [];
 }
 
-async function materializeAssets(assets, signal, request, transfer) {
+async function materializeAssets(assets, signal, request, observer) {
   const results = [];
   let bytes = 0;
   for (const asset of assets) {
-    const result = asset.url ? await urlAsset(asset.url, asset.mimeType, asset.filename, signal, request, transfer) : asset;
+    const result = asset.url ? await urlAsset(asset.url, asset.mimeType, asset.filename, signal, request, observer) : asset;
     bytes += Buffer.byteLength(result.data, 'base64');
     if (bytes > 128 * 1024 * 1024) throw Error('批量生成结果超过 128 MiB 限制');
     results.push(result);
@@ -186,13 +207,14 @@ function pollAddress(baseUrl, address) {
 }
 
 function remotePercent(payload) {
+  if (!payload || typeof payload !== 'object') return null;
   const explicit = payload.progress_percent ?? payload.percentage;
   if (Number.isFinite(explicit) && explicit >= 0 && explicit <= 100) return explicit;
   const match = typeof payload.progress === 'string' && /^(\d+(?:\.\d+)?)%$/.exec(payload.progress);
   return match && Number(match[1]) <= 100 ? Number(match[1]) : null;
 }
 
-async function awaitImageOutput(payload, provider, options, transfer) {
+async function awaitImageOutput(payload, provider, options, observer) {
   const {signal, request, pollDelayMs, onStatus} = options;
   const route = payload?.status_url ?? payload?.polling_url;
   if (typeof route !== 'string' || !route || responseAssetsPresent(payload)) return payload;
@@ -200,11 +222,13 @@ async function awaitImageOutput(payload, provider, options, transfer) {
   for (let attempt = 1; attempt <= 90; attempt++) {
     if (payload.error || /^(failed|error|cancelled|canceled)$/i.test(payload.status)) throw Error('服务端报告图像任务失败或已取消');
     const percent = remotePercent(payload);
-    onStatus({phase:'render', text:'等待服务端生成', attempt:attempt - 1, percent});
+    onStatus({phase:'render', text:'等待服务端生成', percent});
     await wait(pollDelayMs, signal);
+    onStatus({phase:'query', attempt, text:'正在查询图像任务'});
     const result = await request(url, {headers:headers(provider), signal, redirect:'error'});
+    observer.headers(result, 'query');
     if (!result.ok) { await result.body?.cancel(); throw imageHttpError(result.status); }
-    const raw = await readLimited(result, 96 * 1024 * 1024, '图像任务响应', transfer('pollReceive'));
+    const raw = await readLimited(result, 96 * 1024 * 1024, '图像任务响应', observer.transfer('pollReceive'));
     try { payload = JSON.parse(raw.toString()); }
     catch { throw Error('图像任务查询返回了无效 JSON'); }
     if (!payload || typeof payload !== 'object') throw Error('图像任务查询结果无效');
@@ -218,22 +242,13 @@ function responseAssetsPresent(payload) {
 }
 
 async function imageResponse(response, provider, options) {
-  const {signal, request, onStatus} = options;
+  const {signal, request, observer} = options;
   const type = (response.headers.get('content-type') || '').toLowerCase();
   if (type.includes('text/html')) {
     await response.body?.cancel();
     throw Error('接口返回了网页，没有返回图片。请核对 Base URL 是否需要 /v1，以及生成接口路径。');
   }
-  let received = 0;
-  function transfer(phase) {
-    const previous = received;
-    return (bytes, total) => {
-      received = previous + bytes;
-      onStatus({phase, text:phase === 'asset' ? '正在接收图像文件' : '正在接收接口响应',
-        bytes:received, partBytes:bytes, partTotal:total >= bytes ? total : null});
-    };
-  }
-  const raw = await readLimited(response, type.includes('image/') ? MAX_OUTPUT : 96 * 1024 * 1024, '图像响应', transfer('receive'));
+  const raw = await readLimited(response, type.includes('image/') ? MAX_OUTPUT : 96 * 1024 * 1024, '图像响应', observer.transfer('receive'));
   if (!raw.length) throw Error('生成结果为空，未取得文件');
   if (detectImage(raw)) return normalizeImage({data:raw.toString('base64')});
   const prefix = raw.subarray(0, 256).toString().trimStart();
@@ -242,18 +257,28 @@ async function imageResponse(response, provider, options) {
   let payload;
   try { payload = JSON.parse(raw.toString()); }
   catch { throw Error('图像接口返回了无效 JSON，请检查网关的响应格式。'); }
-  payload = await awaitImageOutput(payload, provider, options, transfer);
+  payload = await awaitImageOutput(payload, provider, options, observer);
   if (payload?.error) throw Error('服务在响应中报告生成失败。请核对模型权限与所选参数。');
   if (payload?.choices && !payload.data) throw Error('接口返回了对话响应，请选择图像生成模型和对应的生成接口。');
   const outputs = responseAssets(payload, 'image');
   if (!outputs.length) throw Error('响应中没有图像文件。请确认服务支持图像接口并返回图片地址或 base64。');
-  const images = (await materializeAssets(outputs, signal, request, transfer)).map(normalizeImage);
+  const images = (await materializeAssets(outputs, signal, request, observer)).map(normalizeImage);
   return { ...images[0], assets: images, ...(Number.isSafeInteger(payload.usage?.total_tokens) && payload.usage.total_tokens >= 0 && {totalTokens:payload.usage.total_tokens}) };
+}
+
+function observedParameters(kind, body) {
+  const keys = {image:['size','quality','n'], video:['size','seconds'], audio:['response_format','speed']}[kind];
+  return Object.fromEntries(keys.flatMap(key => {
+    const value = body[key];
+    return (typeof value === 'number' && Number.isFinite(value) ||
+      typeof value === 'string' && /^[a-z0-9×._-]{1,32}$/i.test(value)) ? [[key,value]] : [];
+  }));
 }
 
 async function generateAsset(provider, input, { signal, request = fetch, pollDelayMs = 2000, onStatus = () => {}, onSubmit = () => {}, onVideoId = () => {} } = {}) {
   if (!input || !['image', 'video', 'audio'].includes(input.kind)) throw Error('不支持的生成类型');
   const kind = input.kind;
+  const observer = mediaObservation(onStatus);
   const prompt = String(input.prompt || '').trim();
   if (!prompt || prompt.length > 8000) throw Error('请输入 1 至 8000 个字符的生成内容');
   const editingImage = input.reference != null;
@@ -290,7 +315,6 @@ async function generateAsset(provider, input, { signal, request = fetch, pollDel
     if (editingImage && Object.hasOwn(input.options, 'prompt')) throw Error('请在工作室中填写参考图的提示词');
     Object.assign(body, input.options);
   }
-  onStatus({ phase: 'submit', text: kind === 'image' ? '正在等待服务响应' : kind === 'video' ? '正在提交视频生成任务…' : '正在提交生成任务…' });
   const init = { method: 'POST', headers: headers(provider), body: JSON.stringify(body), signal, redirect: 'error' };
   if (editingImage) {
     init.body = imageEditForm(input.reference, body);
@@ -298,39 +322,43 @@ async function generateAsset(provider, input, { signal, request = fetch, pollDel
   }
   signal?.throwIfAborted();
   onSubmit();
+  onStatus({phase:'submit', text:'正在等待服务响应', parameters:observedParameters(kind, body)});
   const response = await request(url, init);
-  if (kind === 'image') onStatus({phase:'headers', text:'已收到响应头', httpStatus:response.status});
+  observer.headers(response);
   if (!response.ok) {
     await response.body?.cancel();
     throw kind === 'image' ? imageHttpError(response.status) : Error(`生成服务返回 HTTP ${response.status}`);
   }
-  if (kind === 'image') return imageResponse(response, provider, {signal, request, pollDelayMs, onStatus});
-  if (kind !== 'audio' && !(response.headers.get('content-type') || '').includes('json')) {
-    const data = await mediaBytes(response, '生成结果');
-    const mimeType = response.headers.get('content-type') || (kind === 'image' ? 'image/png' : 'video/mp4');
+  if (kind === 'image') return imageResponse(response, provider, {signal, request, pollDelayMs, onStatus, observer});
+  if (kind === 'video' && !(response.headers.get('content-type') || '').includes('json')) {
+    onStatus({phase:'download',text:'正在接收视频文件'});
+    const data = await mediaBytes(response, '生成结果', observer.transfer('asset'));
+    const mimeType = response.headers.get('content-type') || 'video/mp4';
     const asset = { data: data.toString('base64'), mimeType, filename: 'xiaoxiao-video.mp4' };
     return asset;
   }
   if (kind === 'audio' && !(response.headers.get('content-type') || '').includes('json')) {
-    const data = await mediaBytes(response, '语音结果');
+    onStatus({phase:'download',text:'正在接收语音文件'});
+    const data = await mediaBytes(response, '语音结果', observer.transfer('asset'));
     const mimeType = body.response_format === 'mp3' ? 'audio/mpeg' : `audio/${body.response_format}`;
     return { data: data.toString('base64'), mimeType, filename: `xiaoxiao-audio.${body.response_format}` };
   }
-  const payload = await jsonResponse(response);
+  const payload = await jsonResponse(response, MAX_JSON,
+    observer.transfer('receive'));
   const ids = kind === 'video' ? [payload?.id, payload?.task_id, payload?.data?.id] : [];
   const videoId = ids.find(id => (typeof id === 'string' || Number.isSafeInteger(id))
     && /^[A-Za-z0-9_-][A-Za-z0-9._:-]{0,255}$/.test(String(id)));
   // The download may fail or be interrupted even when the submission already succeeded.
   if (videoId !== undefined) await onVideoId(String(videoId));
   const outputs = responseAssets(payload, kind);
-  if (kind === 'video' && outputs.some(asset => asset.url)) onStatus({ phase: 'download', text: '正在下载生成的视频…' });
-  const assets = await materializeAssets(outputs, signal, request);
+  if (outputs.some(asset => asset.url)) onStatus({ phase: 'download', text: '正在下载生成文件…' });
+  const assets = await materializeAssets(outputs, signal, request, observer);
   if (assets.length) return { ...assets[0], assets };
   if (videoId === undefined) {
     if (ids.some(id => id != null && id !== '')) throw Error('远程视频任务号无效');
     throw Error('生成服务没有返回可播放的结果');
   }
-  return pollVideo(provider, input, String(videoId), { signal, request, pollDelayMs, onStatus });
+  return pollVideo(provider, input, String(videoId), { signal, request, pollDelayMs, onStatus, observer });
 }
 
 function videoCancelUrl(baseUrl, route, videoId) {
@@ -339,32 +367,38 @@ function videoCancelUrl(baseUrl, route, videoId) {
   return endpoint(baseUrl, route.replace('{id}', encodeURIComponent(videoId)), '');
 }
 
-async function cancelRemoteVideo(provider, route, videoId, {signal, request = fetch} = {}) {
-  const response = await request(videoCancelUrl(provider.baseUrl, route, videoId), {
+async function cancelRemoteVideo(provider, route, videoId, {signal, request = fetch, onStatus = () => {}} = {}) {
+  const url = videoCancelUrl(provider.baseUrl, route, videoId);
+  const observer = mediaObservation(onStatus);
+  onStatus({phase:'cancel', text:'请求取消原任务'});
+  const response = await request(url, {
     method: 'POST', headers: headers(provider), body: '{}', signal, redirect: 'error'
   });
-  if (!response.ok) throw Error('取消请求返回 HTTP ' + response.status + '，请查询原任务状态');
+  observer.headers(response, 'cancel');
+  if (!response.ok) { await response.body?.cancel(); throw Error('取消请求返回 HTTP ' + response.status + '，请查询原任务状态'); }
   if (!(response.headers.get('content-type') || '').includes('json')) {
     await response.body?.cancel();
     return false;
   }
-  const result = await jsonResponse(response);
+  const result = await jsonResponse(response, MAX_JSON, observer.transfer('receive'));
   const id = result?.id ?? result?.task_id ?? result?.data?.id;
   return (id == null || String(id) === videoId) &&
     ['canceled', 'cancelled'].includes(String(result?.status || result?.data?.status).toLowerCase());
 }
 
-async function pollVideo(provider, input, videoId, { signal, request = fetch, pollDelayMs = 2000, onStatus = () => {} } = {}) {
+async function pollVideo(provider, input, videoId, { signal, request = fetch, pollDelayMs = 2000, onStatus = () => {}, observer = mediaObservation(onStatus) } = {}) {
   const url = endpoint(provider.baseUrl, input.endpoint, defaults.video);
   const kind = 'video';
   const pollPath = input.pollEndpoint ? String(input.pollEndpoint).replace('{id}', encodeURIComponent(String(videoId))) : '';
   const pollUrl = pollPath ? endpoint(provider.baseUrl, pollPath, '') : `${url.replace(/\/$/, '')}/${encodeURIComponent(String(videoId))}`;
   for (let attempt = 0; attempt < 90; attempt++) {
     await wait(pollDelayMs, signal);
-    onStatus({ phase: 'poll', attempt: attempt + 1, text: `正在查询视频任务 · 第 ${attempt + 1} 次` });
+    onStatus({ phase: 'query', attempt: attempt + 1, text: `正在查询视频任务 · 第 ${attempt + 1} 次` });
     const poll = await request(pollUrl, { headers: headers(provider), signal, redirect: 'error' });
-    if (!poll.ok) throw Error(`视频任务查询失败 HTTP ${poll.status}`);
-    const payload = await jsonResponse(poll);
+    observer.headers(poll, 'query');
+    if (!poll.ok) { await poll.body?.cancel(); throw Error(`视频任务查询失败 HTTP ${poll.status}`); }
+    const payload = await jsonResponse(poll, MAX_JSON,
+      observer.transfer('pollReceive'));
     const status = String(payload.status || '').toLowerCase();
     if (['cancelled', 'canceled'].includes(status) && (payload.id == null || String(payload.id) === String(videoId))) {
       const error = Error('服务已确认取消视频任务');
@@ -374,7 +408,7 @@ async function pollVideo(provider, input, videoId, { signal, request = fetch, po
     if (['failed', 'cancelled', 'canceled', 'error'].includes(status)) throw Error(payload.error?.message || '视频生成失败');
     const outputs = responseAssets(payload, kind);
     if (outputs.some(asset => asset.url)) onStatus({ phase: 'download', text: '正在下载生成的视频…' });
-    const assets = await materializeAssets(outputs, signal, request);
+    const assets = await materializeAssets(outputs, signal, request, observer);
     if (assets.length) return { ...assets[0], assets };
     if (['completed', 'complete', 'succeeded', 'success', 'done'].includes(status)) {
       const contentPath = input.contentEndpoint
@@ -385,19 +419,22 @@ async function pollVideo(provider, input, videoId, { signal, request = fetch, po
         : `${pollUrl.replace(/\/$/, '')}/content`;
       onStatus({ phase: 'download', text: '视频已生成，正在下载结果…' });
       const content = await request(contentUrl, { headers: headers(provider), signal, redirect: 'error' });
-      if (!content.ok) throw Error(`读取生成视频失败 HTTP ${content.status}`);
+      observer.headers(content, 'download');
+      if (!content.ok) { await content.body?.cancel(); throw Error(`读取生成视频失败 HTTP ${content.status}`); }
       if ((content.headers.get('content-type') || '').includes('json')) {
-        const finalPayload = await jsonResponse(content);
-        const finalAssets = await materializeAssets(responseAssets(finalPayload, kind), signal, request);
+        const finalPayload = await jsonResponse(content, MAX_JSON,
+          observer.transfer('receive'));
+        const finalAssets = await materializeAssets(responseAssets(finalPayload, kind), signal, request, observer);
         if (finalAssets.length) return { ...finalAssets[0], assets: finalAssets };
       } else {
-        const data = await mediaBytes(content, '视频结果');
+        const data = await mediaBytes(content, '视频结果',observer.transfer('asset'));
         return { data: data.toString('base64'), mimeType: 'video/mp4', filename: 'xiaoxiao-video.mp4' };
       }
       throw Error('视频任务已完成，但服务没有返回视频文件');
     }
+    onStatus({phase:'render', percent:remotePercent(payload), text:'等待服务端视频任务完成'});
   }
-  throw Error('视频生成超过 3 分钟仍未完成');
+  throw Error('本机已达到查询次数上限，可继续查询原视频');
 }
 
 module.exports = { defaults, generateAsset, pollVideo, cancelRemoteVideo, videoCancelUrl };

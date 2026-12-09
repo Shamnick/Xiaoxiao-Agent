@@ -51,6 +51,7 @@ const imageSettings = (() => {
       sources.length ? '规格来自' + sources[0] : '目录未声明尺寸与质量，使用模型默认值';
     note.textContent = result.offline ? '目录暂不可用 · ' + (sources.length ? origin : '使用模型默认值') : origin;
     if (result.experimental4k) note.textContent += ' · 4K 为实验规格';
+    if (sources.length) note.textContent += '。声明规格不代表当前连接已实测，实际尺寸以成图为准。';
     updateGenerationComposer();
   }
   return {sync, pending:() => loading};

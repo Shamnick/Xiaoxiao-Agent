@@ -22,7 +22,7 @@ const generationTabs = {
 const generationLabels = { image: '生图', video: '生视频', audio: '语音' };
 const generationPromptLabels = { image: '画面描述', video: '视频描述', audio: '朗读文本' };
 const generationPlaceholders = {
-  image: '描述主体、风格、构图、光线和氛围…',
+  image: '描述想生成的画面、构图、光线与细节…',
   video: '描述主体动作、镜头运动、场景变化和节奏…',
   audio: '输入想听到的文字…'
 };
@@ -32,12 +32,7 @@ function isLocalVoice(kind, providerId) {
   return api.platform === 'darwin' && kind === 'audio' && providerId === localVoiceId;
 }
 const generationPresets = {
-  image: [
-    ['产品摄影', '产品摄影，主体清晰，柔和棚拍光线，细腻材质，背景简洁，商业广告质感'],
-    ['电影剧照', '电影剧照，宽银幕构图，富有层次的光影，胶片颗粒，克制的色彩和叙事氛围'],
-    ['编辑插画', '编辑风格插画，独特的形状语言，精致配色，清晰主体，适合杂志封面'],
-    ['空间设计', '建筑与室内摄影，真实材质，柔和自然光，干净线条，具有空间纵深']
-  ],
+  image: [],
   video: [
     ['电影镜头', '电影感短片，主体动作自然连贯，镜头缓慢推进，光线有层次，结尾留白'],
     ['产品展示', '产品展示短片，环绕镜头，细节特写，材质反光真实，节奏克制而高级'],
@@ -326,8 +321,9 @@ function setGenerationTab(kind, threadId = activeThreads[kind]) {
   $('generationTypeLabel').textContent = generationLabels[kind];
   $('generationStatus').textContent = runningCreation?.item.threadId === threadId ? runningCreation.status || '正在生成…' : '';
   prompt.placeholder = generationPlaceholders[kind];
+  $('generationPreset').hidden = kind === 'image';
   $('generationFocus').setAttribute('aria-label', `专注${generationLabels[kind]}画布`);
-  $('generationPromptEnhance').hidden = kind === 'audio';
+  $('generationPromptEnhance').hidden = kind !== 'video';
   updateGenerationComposer();
   renderGenerationResult();
   renderGenerationPresets();
@@ -417,7 +413,7 @@ function renderGenerationResult() {
     title.textContent = { image: '想画一幅什么画面？', video: '镜头从哪里开始？', audio: '想让这段文字如何发声？' }[generationKind];
     const hint = document.createElement('span');
     const reference = generationKind === 'image' && creationDrafts.get(activeThread())?.reference;
-    hint.textContent = { image: '写下主体、光线和构图，也可以从模板开始。', video: '描述第一个镜头、主体动作和场景变化。', audio: '输入台词，选好音色后即可试听。' }[generationKind];
+    hint.textContent = { image: '写下你希望生成的画面，尺寸和质量会按当前模型能力提供。', video: '描述第一个镜头、主体动作和场景变化。', audio: '输入台词，选好音色后即可试听。' }[generationKind];
     if (reference) {
       empty.classList.add('has-reference');
       const image = document.createElement('img');
@@ -460,6 +456,9 @@ function renderGenerationResult() {
     preview.className = 'creation-preview';
     const buttons = document.createElement('div');
     buttons.className = 'creation-actions';
+    const previousDetails = article.querySelector('.creation-telemetry details');
+    const keepDetailsOpen = previousDetails?.open;
+    const restoreDetailsFocus = previousDetails?.contains(document.activeElement);
     article.replaceChildren(prompt, preview, buttons);
     if (isCompleted(item)) {
       preview.textContent = '正在载入作品…';
@@ -488,6 +487,8 @@ function renderGenerationResult() {
       if (item.state === 'running') preview.hidden = true;
       const card = creationMetrics.create(item);
       article.insertBefore(card, buttons);
+      card.querySelector('details').open = Boolean(keepDetailsOpen);
+      if (restoreDetailsFocus) card.querySelector('summary').focus({preventScroll:true});
       creationMetrics.update(item, runningCreation?.item === item ? performance.now() - runningCreation.startTick : 0);
     }
     if (!['queued', 'running'].includes(item.state)) {
@@ -536,11 +537,12 @@ async function loadPreview(preview) {
     if (!assets?.length) { preview.textContent = '此历史记录仅保存了提示词。'; return; }
     preview.replaceChildren();
     preview.classList.toggle('creation-grid', assets.length > 1);
-    renderAssets(preview, assets);
+    renderAssets(preview, assets, generationHistory.find(row => row.id === preview.dataset.id)?.metrics?.parameters?.size);
   } catch (error) { preview.textContent = errorMessage(error); }
 }
 
-function renderAssets(output, assets) {
+function renderAssets(output, assets, requestedSize) {
+  const pixels = typeof requestedSize === 'string' && /^(\d+)[x×](\d+)$/i.exec(requestedSize);
   for (const [index, asset] of assets.entries()) {
     const source = `data:${asset.mimeType};base64,${asset.data}`;
     let element;
@@ -551,6 +553,10 @@ function renderAssets(output, assets) {
       element.onload = () => {
         if (!element.naturalWidth) return;
         caption.textContent = element.naturalWidth + ' × ' + element.naturalHeight + ' · ' + asset.mimeType.split('/')[1].toUpperCase();
+        if (pixels && (Number(pixels[1]) !== element.naturalWidth || Number(pixels[2]) !== element.naturalHeight)) {
+          mismatch.textContent = '尺寸不符 · 请求 ' + pixels[1] + ' × ' + pixels[2] + '，实收 ' + element.naturalWidth + ' × ' + element.naturalHeight;
+          mismatch.hidden = false;
+        }
         void recordMediaPreview(output.dataset.id);
       };
       element.src = source;
@@ -562,7 +568,12 @@ function renderAssets(output, assets) {
       thumbnail.title = '查看大图';
       const caption = document.createElement('span');
       caption.className = 'creation-image-caption';
-      thumbnail.append(element, caption);
+      const mismatch = document.createElement('small');
+      mismatch.className = 'creation-size-issue';
+      mismatch.hidden = true;
+      mismatch.id = 'size-' + output.dataset.id + '-' + index;
+      thumbnail.setAttribute('aria-describedby', mismatch.id);
+      thumbnail.append(element, caption, mismatch);
       thumbnail.onclick = () => openCreationGallery(output, thumbnail);
       output.append(thumbnail);
       continue;
@@ -819,28 +830,13 @@ function resetGenerationSettings() {
   $('generationStatus').textContent = '已恢复默认生成设置。';
 }
 
-function addPromptTemplate() {
-  const prompt = generationPromptElement();
-  const templates = {
-    image: '一张具有高级质感的产品视觉，主体清晰，构图平衡，柔和自然光，细节丰富，干净背景，商业摄影风格',
-    video: '电影感短片，主体自然运动，镜头缓慢推进，光线有层次，动作连贯，画面稳定，结尾留出呼吸感',
-    audio: '请用自然、温和、清晰的语气朗读以下内容，适当加入停顿和情绪变化。'
-  };
-  prompt.value = (prompt.value.trim() ? `${prompt.value.trim()}\n\n${templates[generationKind]}` : templates[generationKind]).slice(0, 8000);
-  prompt.dispatchEvent(new Event('input', { bubbles: true }));
-  prompt.focus();
-}
-
 function enhanceGenerationPrompt() {
+  if (generationKind !== 'video') return;
   const prompt = generationPromptElement();
-  if (!prompt.value.trim()) {
-    addPromptTemplate();
-    return;
-  }
-  const suffix = generationKind === 'image'
-    ? '主体关系清晰，材质细节丰富，光线方向明确，色彩层次自然，构图平衡。'
-    : '动作连贯，镜头运动平稳，主体前后一致，节奏自然，画面稳定。';
-  if (!prompt.value.includes(suffix)) prompt.value = `${prompt.value.trim()}\n\n${suffix}`.slice(0, 8000);
+  const suffix = '动作连贯，镜头运动平稳，主体前后一致，节奏自然，画面稳定。';
+  const text = prompt.value.trim();
+  if (!text) prompt.value = '电影感短片，主体自然运动，镜头缓慢推进，光线有层次，动作连贯，画面稳定，结尾留出呼吸感';
+  else if (!text.includes(suffix)) prompt.value = (text + '\n\n' + suffix).slice(0, 8000);
   prompt.dispatchEvent(new Event('input', { bubbles: true }));
   prompt.focus();
 }
@@ -883,13 +879,12 @@ api.generation.onEvent(event => {
   if (item.metrics) {
     const m = item.metrics;
     m.phase = event.phase;
-    if (event.phase === 'render') {
-      m.percent = event.percent;
-      m.attempt = event.attempt;
-    }
+    m.percent = event.percent ?? null;
+    if (event.parameters) m.parameters = event.parameters;
+    if (Number.isSafeInteger(event.attempt)) m.attempt = event.attempt;
     if (event.httpStatus != null) {
       m.httpStatus = event.httpStatus;
-      m.headersMs = Math.round(performance.now() - runningCreation.startTick);
+      if (m.headersMs == null) m.headersMs = Math.round(performance.now() - runningCreation.startTick);
     }
     if (event.bytes != null) { m.received = event.bytes; m.partBytes = event.partBytes; m.partTotal = event.partTotal; }
     creationMetrics.update(item, performance.now() - runningCreation.startTick);
@@ -1037,7 +1032,7 @@ function enqueueCreation(prompt, fields, parentId, excerptLabel, reference, prio
   generationHistory.unshift(item);
   const recorded = archiveOperation('readwrite', records => records.put({ ...item, state: 'queued' }))
     .then(() => null, error => error);
-  generationQueue.push({ input, item, recorded });
+  generationQueue.push({ input, item, recorded, queuedTick:performance.now() });
 
   renderGenerationHistory();
   renderGenerationResult();
@@ -1057,7 +1052,7 @@ function resumeVideo(item, cancelRemote = false) {
     return;
   }
   if (cancelRemote && !window.confirm('向原服务发送取消请求？已发生的费用以服务商记录为准。')) return;
-  generationQueue.push({ input: { kind: 'video', providerId: item.fields.generationVideoModel,
+  generationQueue.push({ queuedTick:performance.now(), input: { kind: 'video', providerId: item.fields.generationVideoModel,
     resume: !cancelRemote, cancelRemote }, item });
   void processCreationQueue();
 }
@@ -1140,15 +1135,18 @@ async function processCreationQueue() {
   generationRequestId = item.id;
   item.state = 'running';
   job.startTick = performance.now();
-  if (item.kind === 'image') {
-    item.metrics = { startedAt:Date.now(), phase:'prepare' };
-    item.metrics.queuedMs = Math.max(0, item.metrics.startedAt - item.createdAt);
-    job.clock = setInterval(() => {
-      if (item.state === 'running' && activeThread() === creationThread(item) && !$('generationStudio').hidden) {
-        creationMetrics.update(item, performance.now() - job.startTick);
-      }
-    }, 250);
+  const operation = input.resume ? 'resume' : input.cancelRemote ? 'cancel' : 'generate';
+  item.metrics = { startedAt:Date.now(), operation, phase:input.resume ? 'resume' : input.cancelRemote ? 'cancel' : 'prepare',
+    queuedMs:Math.round(job.startTick - job.queuedTick) };
+  if (isLocalVoice(input.kind,input.providerId)) {
+    item.metrics.local = true;
+    item.metrics.parameters = {response_format:'WAV', speed:input.speed};
   }
+  job.clock = setInterval(() => {
+    if (item.state === 'running' && activeThread() === creationThread(item) && !$('generationStudio').hidden) {
+      creationMetrics.update(item, performance.now() - job.startTick);
+    }
+  }, 250);
   item.status = job.status = input.cancelRemote ? '正在请求服务端取消…' : input.resume ? '正在连接原视频任务…' : '准备生成…';
   if (activeThread() === item.threadId) {
     $('generationStatus').textContent = item.status;
@@ -1174,7 +1172,7 @@ async function processCreationQueue() {
     }
     if (job.cancelled) throw Error('已停止本机等待');
     delete item.receipt;
-    await finishCreation(item, 'done', '生成完成，可以播放或保存文件。', result);
+    await finishCreation(item, 'done', item.kind === 'image' ? '图片已收到，可查看原图或导出。' : '生成完成，可以播放或保存文件。', result);
     if (item.kind === 'video' && !unsavedAssets.has(item.id)) await api.generation.forget([item.id]).catch(() => {});
   } catch (error) {
     let note = job.cancelled ? '已停止本机等待。' : errorMessage(error);
