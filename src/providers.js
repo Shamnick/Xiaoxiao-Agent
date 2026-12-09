@@ -63,10 +63,14 @@ async function turn(p,history,tools,system,signal,request,onText,onStatus,onUsag
   else if(Number.isInteger(maxOutputTokens)) body.max_tokens=maxOutputTokens;
   if(tools.length)body.tools=tools.map(t=>claude?{name:t.name,description:t.description,input_schema:t.parameters}:{type:'function',function:{name:t.name,description:t.description,parameters:t.parameters}});
   if (onUsage && !claude && body.stream) body.stream_options = { include_usage: true };
-  const send = () => request(p.baseUrl+(claude?'/messages':'/chat/completions'),{
+  const send = () => {
+    signal?.throwIfAborted();
+    p.beforeSubmit?.('text');
+    return request(p.baseUrl+(claude?'/messages':'/chat/completions'),{
     method:'POST',headers:{ ...headers(p), accept: body.stream ? 'text/event-stream, application/json' : 'application/json' },
     body:JSON.stringify(body),signal,redirect:'error'
-  });
+    });
+  };
   let response = await send();
   // A gateway may explicitly reject optional fields before starting inference.
   let detail;

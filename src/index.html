@@ -644,6 +644,20 @@
             <label class="steps-label" for="maxSteps">Agent 最大执行步数<input id="maxSteps" type="number" min="1" max="30" step="1" value="12" required></label>
           </fieldset>
         </form>
+        <form id="budgetForm">
+          <h3>每日模型预算</h3>
+          <p class="muted">单位为人民币元。开启后，每次模型提交按填写的费用上界预留，含重试。服务商实际收款以账单为准。</p>
+          <fieldset id="budgetFields" class="form-grid">
+            <label>本机每日额度<input id="budgetLimit" placeholder="留空关闭" type="number" min="0" max="1000000" step="0.01"></label>
+            <label>模型<select id="budgetModel"></select></label>
+            <label>操作<select id="budgetOperation"><option value="text">对话与分析</option><option value="image">生图与改图</option><option value="video">视频</option><option value="audio">语音</option></select></label>
+            <label>参考单价（估算用）<input id="budgetEstimate" type="number" placeholder="可选" min="0" max="1000000" step="0.01"></label>
+            <label>已核实的单次费用上界<input id="budgetBound" placeholder="未知时留空" type="number" min="0" max="1000000" step="0.01"></label>
+          </fieldset>
+          <p class="muted">上界需覆盖该模型和操作的全部参数。未取得账单的请求保留当日预留额。</p>
+          <p id="budgetUsage" role="status"></p>
+          <button type="submit" class="quiet">保存预算</button>
+        </form>
       </section>
     </div>
     <div class="settings-footer">

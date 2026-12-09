@@ -3,6 +3,7 @@ const path=require('node:path'),fs=require('node:fs'),{randomUUID,createHash}=re
 const { workspaceGuidance, withGuidance } = require('./workspace-guidance');
 const { MAX_PARTIAL, beginCheckpoint, recordTool, recordOperation, recordSource, failRun, resumeContext } = require('./run-recovery');
 const {Store}=require('./store');
+const Budget = require('./submission-budget');
 const SteeringUpdates = require('./steering-updates');
 const Trace = require('./run-trace');
 const proof = require('./proof-versions');
@@ -176,10 +177,14 @@ function providerChoices(rows = store.read('providers', [])) {
     ...row, id: choice.id, model: choice.model, connectionId: row.id
   }))]);
 }
+function withBudget(p, id) {
+  const identity = {id,kind:p.kind,baseUrl:p.baseUrl,model:p.model};
+  return {...p, beforeSubmit:operation => Budget.reserve(store, identity, operation)};
+}
 function provider(id){
   const row=providerChoices().find(x=>x.id===id);
   if(!row)throw Error('请先选择模型');
-  const p=config(row); if(row.apiKey){if(!row.encrypted)throw Error('检测到旧版未加密配置，请重新保存 API Key');p.key=unseal(row.apiKey);}return p;
+  const p=config(row); if(row.apiKey){if(!row.encrypted)throw Error('检测到旧版未加密配置，请重新保存 API Key');p.key=unseal(row.apiKey);}return withBudget(p, id);
 }
 const all=()=>store.read('conversations',[]);
 function conversation(id){const c=all().find(c=>c.id===id);if(!c)throw Error('会话不存在');return c;}
@@ -268,7 +273,7 @@ handle('providers:capabilityEvidence', (_, { id, operation }) => {
   return capabilityEvidence(connection, operation);
 });
 handle('providers:test', async (_, input) => {
-  const p = providerForCheck(input, false);
+  const p = withBudget(providerForCheck(input, false), input.id);
   return runAgent(p,[{role:'user',content:'Reply with OK.'}],{signal:AbortSignal.timeout(30000),maxSteps:1});
 });
 handle('media:analyze', async (sender, input) => {
@@ -1044,6 +1049,14 @@ handle('preferences:set', (_, { key, value }) => {
   if (key === 'appearance') nativeTheme.themeSource = next.appearance;
   return next;
 });
+function budgetProvider(id) {
+  if (!id) return null;
+  const row = providerChoices().find(p => p.id === id);
+  if (!row) throw Error('预算对应模型已删除');
+  return row;
+}
+handle('budget:get', (_, input) => Budget.inspect(store, budgetProvider(input.id), input.operation));
+handle('budget:save', (_, input) => Budget.configure(store, budgetProvider(input.id), input.operation, input.limit, input.bound, input.estimate));
 handle('settings:get',()=>settings());
 handle('settings:save',(_,raw)=>{
   const maxSteps=Number(raw.maxSteps);if(!Number.isInteger(maxSteps)||maxSteps<1||maxSteps>30)throw Error('Agent 步数需要在 1 到 30 之间');

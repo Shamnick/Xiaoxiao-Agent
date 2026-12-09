@@ -360,6 +360,7 @@ async function generateAsset(provider, input, { signal, request = fetch, pollDel
     delete init.headers['content-type'];
   }
   signal?.throwIfAborted();
+  provider.beforeSubmit?.(kind);
   onSubmit();
   onStatus({phase:'submit', text:'正在等待服务响应', operation:kind + '.generate', route:new URL(url).pathname,
     parameters:observedParameters(kind, body, usingVideoReference)});

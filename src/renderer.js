@@ -1415,7 +1415,9 @@ async function openSettings(providerId) {
     const active = providers.find(p => p.id === providerId) || selectedProvider();
     resetProvider(providers.find(p => p.id === (active?.connectionId || active?.id)) || providers[0], active);
     settingsLoaded=false; const settings=await api.settings.get();
-    $('mcpServers').value=JSON.stringify(settings.mcpServers || [],null,2); $('maxSteps').value=settings.maxSteps ?? 12; settingsLoaded=true; status('');
+    $('mcpServers').value=JSON.stringify(settings.mcpServers || [],null,2); $('maxSteps').value=settings.maxSteps ?? 12; settingsLoaded=true;
+    $('budgetModel').replaceChildren(...providers.map(row => new Option(row.name + ' · ' + row.model,row.id)));
+    await loadBudget(); status('');
   });
 }
 $('settings').onclick = $('settingsCompact').onclick = () => {
@@ -1509,6 +1511,32 @@ form.onsubmit=event=>{event.preventDefault();
 $('testProvider').onclick=()=>settingsAction(async()=>{ status('正在用当前表单测试文本对话…'); status(plain(await api.providers.test({...providerDraft(),id:editing}))); });
 $('fetchModels').onclick=()=>settingsAction(async()=>{ status('正在读取当前连接的模型目录…'); const models=await api.providers.models({...providerDraft(),id:editing}); $('availableModels').replaceChildren(...models.map(name=>new Option(name,name))); status(`已获取 ${models.length} 个模型，可在模型 ID 中输入或选择。`); form.elements.namedItem('model').focus(); });
 $('deleteProvider').onclick=()=>settingsAction(async()=>{ await api.providers.delete(editing); await refreshProviders(); resetProvider(providers[0]); status('模型配置已删除。'); });
+const budgetSelection = () => ({id:$('budgetModel').value,operation:$('budgetOperation').value});
+let budgetSelectionVersion = 0;
+async function loadBudget() {
+  const version = ++budgetSelectionVersion;
+  $('budgetFields').disabled = true;
+  try {
+    const info = await api.budget.get(budgetSelection());
+    if (version !== budgetSelectionVersion) return;
+    $('budgetLimit').value = info.limit == null ? '' : info.limit / 100;
+    $('budgetEstimate').value = info.estimate == null ? '' : info.estimate / 100;
+    $('budgetBound').value = info.bound == null ? '' : info.bound / 100;
+    $('budgetUsage').textContent = info.day + ' · 已预留 ¥' + (info.reserved/100).toFixed(2) + ' · ' + info.count + ' 次预算内提交 · '+ (info.samples ? '参考估算 ¥' + (info.estimated/100).toFixed(2) + '（覆盖 ' + info.samples + ' 次）' : '暂无费用估算');
+  } finally { if (version === budgetSelectionVersion) $('budgetFields').disabled = false; }
+}
+for (const id of ['budgetModel','budgetOperation']) $(id).onchange = () => settingsAction(loadBudget);
+$('budgetForm').onsubmit = event => {
+  event.preventDefault();
+  if ($('budgetFields').disabled) return;
+  const cents = id => $(id).value === '' ? null : Math.round(Number($(id).value) * 100);
+  const input = {...budgetSelection(),limit:cents('budgetLimit'),bound:cents('budgetBound'),estimate:cents('budgetEstimate')};
+  settingsAction(async () => {
+    await api.budget.save(input);
+    await loadBudget();
+    status('本地预算已保存。');
+  });
+};
 $('mcpForm').onsubmit=event=>{event.preventDefault();settingsAction(async()=>{
   const mcpServers=JSON.parse($('mcpServers').value); if(!Array.isArray(mcpServers)) throw new Error('MCP 配置必须是 JSON 数组');
   for(const [index,server] of mcpServers.entries()) {
