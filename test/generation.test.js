@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { config } = require('../src/providers');
-const { generateAsset } = require('../src/generation');
+const { generateAsset, resumeImage } = require('../src/generation');
 
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j0ioAAAAASUVORK5CYII=';
 const webp = 'UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA';
@@ -22,6 +22,17 @@ test('generates an image from a standard JSON response', async () => {
   assert.equal(requestUrl, 'http://127.0.0.1:3456/v1/images/generations');
   assert.equal(result.mimeType, 'image/png');
   assert.equal(result.data, png);
+});
+
+test('resumes a persisted image status route without another submission', async () => {
+  const calls = [];
+  const result = await resumeImage(provider, '/v1/jobs/saved', {
+    request:async (url, init) => { assert.equal(init.method || 'GET', 'GET'); calls.push(url); return Response.json({status:'completed',data:[{b64_json:png}]}); }
+  });
+  assert.deepEqual(calls, ['http://127.0.0.1:3456/v1/jobs/saved']);
+  assert.equal(result.data, png);
+  await assert.rejects(resumeImage(provider, 'https://other.invalid/job', {request:async () => assert.fail('foreign request')}), /当前 API 连接/);
+  await assert.rejects(resumeImage(provider, '/outside/jobs/saved', {request:async () => assert.fail('credentialed route')}), /当前 API 连接/);
 });
 
 test('advanced options cannot reroute a media request to another model', async () => {

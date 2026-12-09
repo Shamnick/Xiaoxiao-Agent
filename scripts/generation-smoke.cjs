@@ -399,6 +399,7 @@ async function run() {
     assert.equal(imagePrompts.filter(p => p === '模拟失败').length, 1);
     if (qa) await page.screenshot({path:path.join(qa,'image-recovery.png'),scale:'css'});
     await page.locator('#cancelCreationEdit').click();
+    page.once('dialog', dialog => dialog.accept());
     await page.getByRole('button', {name:'重新生成这一轮'}).click();
     await page.locator('.creation-turn').nth(1).locator('img').first().waitFor();
     assert.equal(imagePrompts.at(-1), '模拟失败');

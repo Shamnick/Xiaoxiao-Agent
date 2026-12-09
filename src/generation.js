@@ -214,16 +214,19 @@ function remotePercent(payload) {
   return match && Number(match[1]) <= 100 ? Number(match[1]) : null;
 }
 
-async function awaitImageOutput(payload, provider, options, observer) {
-  const {signal, request, pollDelayMs, onStatus} = options;
-  const route = payload?.status_url ?? payload?.polling_url;
-  if (typeof route !== 'string' || !route || responseAssetsPresent(payload)) return payload;
-  const url = pollAddress(provider.baseUrl, route);
+function checkImageJob(payload) {
+  if (payload?.error || /^(failed|error|cancelled|canceled)$/i.test(payload?.status)) {
+    throw Object.assign(Error('服务端报告图像任务失败或已取消'), {code:'IMAGE_JOB_FAILED'});
+  }
+}
+
+async function pollImagePayload(payload, url, provider, options) {
+  const {signal, request, pollDelayMs, onStatus, observer} = options;
   for (let attempt = 1; attempt <= 90; attempt++) {
-    if (payload.error || /^(failed|error|cancelled|canceled)$/i.test(payload.status)) throw Error('服务端报告图像任务失败或已取消');
-    const percent = remotePercent(payload);
-    onStatus({phase:'render', text:'等待服务端生成', percent});
-    await wait(pollDelayMs, signal);
+    if (payload) {
+      onStatus({phase:'render', text:'等待服务端生成', percent:remotePercent(payload)});
+      await wait(pollDelayMs, signal);
+    }
     onStatus({phase:'query', attempt, text:'正在查询图像任务'});
     const result = await request(url, {headers:headers(provider), signal, redirect:'error'});
     observer.headers(result, 'query');
@@ -232,6 +235,7 @@ async function awaitImageOutput(payload, provider, options, observer) {
     try { payload = JSON.parse(raw.toString()); }
     catch { throw Error('图像任务查询返回了无效 JSON'); }
     if (!payload || typeof payload !== 'object') throw Error('图像任务查询结果无效');
+    checkImageJob(payload);
     if (responseAssetsPresent(payload) || /^(done|success|succeeded|completed)$/i.test(payload.status)) return payload;
   }
   throw Error('已结束本机查询，服务端尚未返回作品，请核对服务商任务记录');
@@ -242,7 +246,7 @@ function responseAssetsPresent(payload) {
 }
 
 async function imageResponse(response, provider, options) {
-  const {signal, request, observer} = options;
+  const {observer} = options;
   const type = (response.headers.get('content-type') || '').toLowerCase();
   if (type.includes('text/html')) {
     await response.body?.cancel();
@@ -257,7 +261,24 @@ async function imageResponse(response, provider, options) {
   let payload;
   try { payload = JSON.parse(raw.toString()); }
   catch { throw Error('图像接口返回了无效 JSON，请检查网关的响应格式。'); }
-  payload = await awaitImageOutput(payload, provider, options, observer);
+  const route = payload?.status_url ?? payload?.polling_url;
+  if (!responseAssetsPresent(payload) && typeof route === 'string' && route) {
+    checkImageJob(payload);
+    const url = pollAddress(provider.baseUrl, route);
+    options.onImageJob(url);
+    payload = await pollImagePayload(payload, url, provider, options);
+  }
+  return imageOutput(payload, options);
+}
+
+async function resumeImage(provider, route, options = {}) {
+  const settings = {request:fetch, pollDelayMs:2000, onStatus:()=>{}, ...options};
+  settings.observer = mediaObservation(settings.onStatus);
+  const payload = await pollImagePayload(null, pollAddress(provider.baseUrl, route), provider, settings);
+  return imageOutput(payload, settings);
+}
+
+async function imageOutput(payload, {signal, request, observer}) {
   if (payload?.error) throw Error('服务在响应中报告生成失败。请核对模型权限与所选参数。');
   if (payload?.choices && !payload.data) throw Error('接口返回了对话响应，请选择图像生成模型和对应的生成接口。');
   const outputs = responseAssets(payload, 'image');
@@ -275,7 +296,7 @@ function observedParameters(kind, body) {
   }));
 }
 
-async function generateAsset(provider, input, { signal, request = fetch, pollDelayMs = 2000, onStatus = () => {}, onSubmit = () => {}, onVideoId = () => {} } = {}) {
+async function generateAsset(provider, input, { signal, request = fetch, pollDelayMs = 2000, onStatus = () => {}, onSubmit = () => {}, onVideoId = () => {}, onImageJob = () => {} } = {}) {
   if (!input || !['image', 'video', 'audio'].includes(input.kind)) throw Error('不支持的生成类型');
   const kind = input.kind;
   const observer = mediaObservation(onStatus);
@@ -327,9 +348,14 @@ async function generateAsset(provider, input, { signal, request = fetch, pollDel
   observer.headers(response);
   if (!response.ok) {
     await response.body?.cancel();
-    throw kind === 'image' ? imageHttpError(response.status) : Error(`生成服务返回 HTTP ${response.status}`);
+    if (kind === 'image') {
+      const error = imageHttpError(response.status);
+      if ([400,401,403,404,405,413,415,422,429].includes(response.status)) error.code = 'IMAGE_SUBMISSION_REJECTED';
+      throw error;
+    }
+    throw Error(`生成服务返回 HTTP ${response.status}`);
   }
-  if (kind === 'image') return imageResponse(response, provider, {signal, request, pollDelayMs, onStatus, observer});
+  if (kind === 'image') return imageResponse(response, provider, {signal, request, pollDelayMs, onStatus, observer, onImageJob});
   if (kind === 'video' && !(response.headers.get('content-type') || '').includes('json')) {
     onStatus({phase:'download',text:'正在接收视频文件'});
     const data = await mediaBytes(response, '生成结果', observer.transfer('asset'));
@@ -437,4 +463,4 @@ async function pollVideo(provider, input, videoId, { signal, request = fetch, po
   throw Error('本机已达到查询次数上限，可继续查询原视频');
 }
 
-module.exports = { defaults, generateAsset, pollVideo, cancelRemoteVideo, videoCancelUrl };
+module.exports = { defaults, generateAsset, resumeImage, pollVideo, cancelRemoteVideo, videoCancelUrl };

@@ -116,13 +116,14 @@ let historyLoaded = false;
   if (delivered.length) await api.generation.forget(delivered.map(row => row.id));
   for (const row of generationHistory) {
     if (row.state !== 'done' && receipts[row.id]) {
+      if (row.receipt === receipts[row.id] && ['stopped','failed'].includes(row.state)) continue;
       row.receipt = receipts[row.id];
-      row.state = 'stopped';
-      row.status = videoRecoveryText(row);
+      row.state = row.receipt === 'failed' ? 'failed' : 'stopped';
+      row.status = mediaRecoveryText(row);
       await archiveOperation('readwrite', records => records.put(row));
     } else if (['running', 'queued'].includes(row.state)) {
-      if (row.kind === 'video' && row.state === 'running' && !row.tracksSubmission) row.receipt = 'unknown';
-      row.status = row.receipt ? videoRecoveryText(row) : row.state === 'queued' || row.tracksSubmission
+      if (['image','video'].includes(row.kind) && row.state === 'running' && !row.tracksSubmission) row.receipt = 'unknown';
+      row.status = row.receipt ? mediaRecoveryText(row) : row.state === 'queued' || row.tracksSubmission
         ? '任务尚未提交，可重新生成。' : '上次生成已中断，可以重新生成。';
       row.state = 'stopped';
       await archiveOperation('readwrite', records => records.put(row));
@@ -495,14 +496,14 @@ function renderGenerationResult() {
       if (item.receipt === 'accepted') {
         const resume = document.createElement('button');
         resume.type = 'button';
-        resume.textContent = '继续查询原视频';
-        resume.onclick = () => resumeVideo(item);
+        resume.textContent = item.kind === 'image' ? '继续查询原图片' : '继续查询原视频';
+        resume.onclick = () => resumeRemoteCreation(item);
         buttons.append(resume);
-        if (item.fields?.generationVideoCancelEndpoint) {
+        if (item.kind === 'video' && item.fields?.generationVideoCancelEndpoint) {
           const cancel = document.createElement('button');
           cancel.type = 'button';
           cancel.textContent = '取消服务端任务';
-          cancel.onclick = () => resumeVideo(item, true);
+          cancel.onclick = () => resumeRemoteCreation(item, true);
           buttons.append(cancel);
         }
       }
@@ -942,7 +943,7 @@ $('clearGenerationHistory').onclick = async () => {
   try {
     ++referenceSelection;
     await archiveOperation('readwrite', (records, media) => { records.clear(); media.clear(); });
-    await api.generation.forget(generationHistory.filter(item => item.kind === 'video').map(item => item.id));
+    await api.generation.forget(generationHistory.filter(item => ['image','video'].includes(item.kind)).map(item => item.id));
     generationHistory = [];
     for (const id of creationDrafts.keys()) localStorage.removeItem(draftPrefix + id);
     creationDrafts.clear();
@@ -1027,7 +1028,7 @@ function enqueueCreation(prompt, fields, parentId, excerptLabel, reference, prio
     input.destination = destination;
   }
   const item = { id: crypto.randomUUID(), threadId: activeThread(), parentId, kind: input.kind,
-    modelLabel: providers.find(p => p.id === input.providerId)?.model, prompt: input.prompt, fields, route: mediaRoute(input.kind, fields, reference), ...(reference && {reference, destination}), ...(excerptLabel && {excerptLabel}), ...(input.kind === 'video' && { tracksSubmission: true }), state: 'queued',
+    modelLabel: providers.find(p => p.id === input.providerId)?.model, prompt: input.prompt, fields, route: mediaRoute(input.kind, fields, reference), ...(reference && {reference, destination}), ...(excerptLabel && {excerptLabel}), ...(['image','video'].includes(input.kind) && { tracksSubmission: true }), state: 'queued',
     createdAt: Math.max(Date.now(), (generationHistory[0]?.createdAt || 0) + 1) };
   generationHistory.unshift(item);
   const recorded = archiveOperation('readwrite', records => records.put({ ...item, state: 'queued' }))
@@ -1042,22 +1043,25 @@ function enqueueCreation(prompt, fields, parentId, excerptLabel, reference, prio
   return true;
 }
 
-function videoRecoveryText(item) {
+function mediaRecoveryText(item) {
+  if (item.receipt === 'failed') return '服务端报告原图像任务失败或已取消。';
   if (item.receipt === 'canceled') return '服务已确认取消视频任务。';
-  return item.receipt === 'accepted' ? '已保留远程任务号，可继续查询原视频。' : '提交结果未知，服务可能已计费，请先核对服务商记录。';
+  if (item.receipt === 'accepted') return item.kind === 'image' ? '已保留原图任务，可继续查询，不会重新提交。' : '已保留远程任务号，可继续查询原视频。';
+  return '提交结果未知，服务可能已计费。请先核对服务商记录，再决定是否重试。';
 }
-function resumeVideo(item, cancelRemote = false) {
+function resumeRemoteCreation(item, cancelRemote = false) {
   if (item.receipt !== 'accepted' || runningCreation || generationQueue.length) {
     $('generationStatus').textContent = '请在当前队列结束后查询原任务。';
     return;
   }
   if (cancelRemote && !window.confirm('向原服务发送取消请求？已发生的费用以服务商记录为准。')) return;
-  generationQueue.push({ queuedTick:performance.now(), input: { kind: 'video', providerId: item.fields.generationVideoModel,
+  const modelKey = item.kind === 'image' ? 'generationImageModel' : 'generationVideoModel';
+  generationQueue.push({ queuedTick:performance.now(), input: { kind: item.kind, providerId: item.fields[modelKey],
     resume: !cancelRemote, cancelRemote }, item });
   void processCreationQueue();
 }
 function repeatCreation(item) {
-  if (item.receipt && !window.confirm('重新生成将提交一个新视频任务，服务商可能再次收费。继续吗？')) return;
+  if (item.receipt && !window.confirm('重新生成会提交一个全新任务，原任务可能已计费。请确认已核对服务商记录。继续吗？')) return;
   enqueueCreation(item.prompt, captureFields(), item.parentId || null, item.excerptLabel, item.reference, item.destination);
 }
 
@@ -1147,7 +1151,7 @@ async function processCreationQueue() {
       creationMetrics.update(item, performance.now() - job.startTick);
     }
   }, 250);
-  item.status = job.status = input.cancelRemote ? '正在请求服务端取消…' : input.resume ? '正在连接原视频任务…' : '准备生成…';
+  item.status = job.status = input.cancelRemote ? '正在请求服务端取消…' : input.resume ? '正在连接原任务…' : '准备生成…';
   if (activeThread() === item.threadId) {
     $('generationStatus').textContent = item.status;
     renderGenerationResult();
@@ -1158,7 +1162,7 @@ async function processCreationQueue() {
     if (recordingError) throw recordingError;
     await archiveOperation('readwrite', records => records.put(item));
     if (job.cancelled) throw Error('已停止本机等待');
-    if (item.reference) {
+    if (item.reference && !input.resume) {
       input.reference = (await readAssets(item.reference.id))?.[item.reference.index];
       if (!input.reference?.data) throw Error('参考图已丢失，请重新选择原图。');
       if (job.cancelled) throw Error('已停止本机等待');
@@ -1166,19 +1170,19 @@ async function processCreationQueue() {
     const result = await api.generation.run({ ...input, prompt: item.reference ? item.prompt : contextualPrompt(item), requestId: item.id });
     if (input.cancelRemote) {
       if (result.canceled) item.receipt = 'canceled';
-      await finishCreation(item, 'stopped', result.canceled ? videoRecoveryText(item) :
+      await finishCreation(item, 'stopped', result.canceled ? mediaRecoveryText(item) :
         '已发送取消请求，服务尚未确认。可继续查询原视频。');
       return;
     }
     if (job.cancelled) throw Error('已停止本机等待');
     delete item.receipt;
     await finishCreation(item, 'done', item.kind === 'image' ? '图片已收到，可查看原图或导出。' : '生成完成，可以播放或保存文件。', result);
-    if (item.kind === 'video' && !unsavedAssets.has(item.id)) await api.generation.forget([item.id]).catch(() => {});
+    if (['image','video'].includes(item.kind) && !unsavedAssets.has(item.id)) await api.generation.forget([item.id]).catch(() => {});
   } catch (error) {
     let note = job.cancelled ? '已停止本机等待。' : errorMessage(error);
-    if (item.kind === 'video') {
+    if (['image','video'].includes(item.kind)) {
       const receipt = (await api.generation.receipts().catch(() => ({})))[item.id];
-      if (receipt) { item.receipt = receipt; note += ' ' + videoRecoveryText(item); }
+      if (receipt) { item.receipt = receipt; note += ' ' + mediaRecoveryText(item); }
     }
     await finishCreation(item, job.cancelled || item.receipt === 'canceled' ? 'stopped' : 'failed', note);
   } finally {

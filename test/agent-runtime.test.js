@@ -55,6 +55,20 @@ test('mid-batch steering keeps a completed action and skips all unstarted action
   assert(events.some(e => e.phase === 'skip'));
 });
 
+test('repeated side-effecting tool calls stop before the third execution', async () => {
+  let executions = 0, requests = 0;
+  await assert.rejects(runAgent(p, [goal], {
+    maxSteps: 6,
+    tools: [tool(() => { executions++; throw Error('fixture unavailable'); })],
+    request: async () => {
+      requests++;
+      return json({tool_calls:[call('repeat-' + requests)]}, 'tool_calls');
+    }
+  }), /重复失败.*未执行第三次/);
+  assert.equal(executions, 2);
+  assert.equal(requests, 3);
+});
+
 test('a real HTTP context refusal gets one smaller request without re-executing the tool', async () => {
   const requests = [];
   let executions = 0;
@@ -147,4 +161,21 @@ test('steering a completed text turn preserves its provider reasoning during the
   });
   assert.equal(requests[1][1].reasoning_content, 'provider-state');
   assert.equal(requests[1][2].content, '补充一条');
+});
+
+test('successful calls and fresh user steering do not trip the repeat failure guard', async () => {
+  let attempts = 0, update = '', requests = 0;
+  const answer = await runAgent(p, [goal], {
+    maxSteps:8,
+    takeUserUpdate:() => { const next = update; update = ''; return next; },
+    tools:[tool(() => {
+      attempts++;
+      if (attempts === 2) update = '问题已修复，再试一次';
+      if (attempts <= 2) throw Error('fixture offline');
+      return {saved:true};
+    })],
+    request:async () => ++requests <= 5 ? json({tool_calls:[call('try-' + requests)]}, 'tool_calls') : json({content:'ok'})
+  });
+  assert.equal(answer, 'ok');
+  assert.equal(attempts, 5);
 });

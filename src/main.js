@@ -12,7 +12,7 @@ const { waitForUser, questionTool } = require('./task-interaction');
 const { parallelAnalysisTool } = require('./task-analysis');
 const {config,runAgent,analyzeMedia,visualContent,models,modelEntries}=require('./providers');
 const { imageSpec } = require('./image-spec');
-const { generateAsset, pollVideo, cancelRemoteVideo, videoCancelUrl } = require('./generation');
+const {runMediaWorkflow, receiptState} = require('./media-workflow');
 const { synthesizeLocalSpeech } = require('./local-speech');
 const { createArtifactTool } = require('./artifacts');
 const { checkConnection, saveReport } = require('./connection-report');
@@ -201,19 +201,20 @@ handle('media:cancel', (sender, requestId) => {
   const request = mediaRequests.get(sender.id);
   if (request?.id === requestId) request.controller.abort();
 });
-function videoReceipts() { return store.read('video-receipts', {}); }
-function rememberVideo(id, record) {
-  const rows = videoReceipts();
+// Keep the existing store name for pre-0.6.23 video receipts.
+function mediaReceipts() { return store.read('video-receipts', {}); }
+function rememberMedia(id, record) {
+  const rows = mediaReceipts();
   if (record) rows[id] = record;
   else delete rows[id];
   store.write('video-receipts', rows);
 }
-handle('generation:receipts', () => Object.fromEntries(Object.entries(videoReceipts())
-  .map(([id, row]) => [id, row.canceled ? 'canceled' : row.remoteId ? 'accepted' : 'unknown'])));
+handle('generation:receipts', () => Object.fromEntries(Object.entries(mediaReceipts())
+  .map(([id, row]) => [id, receiptState(row)])));
 handle('generation:forget', (_, ids) => {
   if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string' || !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(id))) throw Error('任务记录无效');
   if (!ids.length) return;
-  const rows = videoReceipts();
+  const rows = mediaReceipts();
   for (const id of ids) delete rows[id];
   store.write('video-receipts', rows);
 });
@@ -233,41 +234,13 @@ handle('generation:run', async (sender, input) => {
   generationRequests.set(sender.id, request);
   try {
     if (input.kind === 'audio' && input.providerId === 'macos-system-speech') {
+      if (input.resume || input.cancelRemote || mediaReceipts()[request.id]) throw Error('本机语音不支持恢复远程任务');
       options.onStatus({phase:'synthesize',text:'正在本机合成旁白…'});
       return await synthesizeLocalSpeech(input,options.signal);
     }
-    const p = provider(input.providerId);
-    if (input.kind !== 'video') return await generateAsset(p, input, options);
-    // Receipts contain only a connection fingerprint, routing paths and the remote ID.
-    const connection = createHash('sha256').update(JSON.stringify([p.baseUrl,input.providerId,p.model])).digest('hex');
-    const prior = videoReceipts()[request.id];
-    if (input.resume === true || input.cancelRemote === true) {
-      if (!prior?.remoteId) throw Error('尚未取得可查询的任务号');
-      if (connection !== prior.connection) throw Error('原连接已更改，请先恢复原模型和地址');
-      if (prior.canceled) throw Error('服务已确认取消视频任务');
-      if (input.cancelRemote === true) {
-        const confirmed = await cancelRemoteVideo(p, prior.routes.cancelEndpoint, prior.remoteId, options);
-        if (confirmed) rememberVideo(request.id, { ...prior, canceled: true });
-        return { canceled: confirmed };
-      }
-      return await pollVideo(p, prior.routes, prior.remoteId, options);
-    }
-    if (prior) throw Error('已有提交记录，请查询原任务');
-    const routes = { endpoint: input.endpoint, pollEndpoint: input.pollEndpoint, contentEndpoint: input.contentEndpoint, cancelEndpoint: input.cancelEndpoint };
-    if (routes.cancelEndpoint) videoCancelUrl(p.baseUrl, routes.cancelEndpoint, 'validate');
-    if (Object.values(routes).some(route => route && (typeof route !== 'string' || /[?#]/.test(route) || mask(route) !== route))) throw Error('请移除接口路径中的查询参数和密钥');
-    const record = { connection, routes };
-    return await generateAsset(p, input, {
-      ...options,
-      onSubmit: () => rememberVideo(request.id, record),
-      onVideoId: remoteId => rememberVideo(request.id, { ...record, remoteId })
+    return await runMediaWorkflow(provider(input.providerId), input, options, {
+      read:() => mediaReceipts()[request.id], write:record => rememberMedia(request.id, record)
     });
-  } catch (error) {
-    if (input.kind === 'video' && error.code === 'VIDEO_CANCELED') {
-      const receipt = videoReceipts()[request.id];
-      if (receipt?.remoteId) rememberVideo(request.id, { ...receipt, canceled: true });
-    }
-    throw error;
   } finally {
     if (generationRequests.get(sender.id) === request) generationRequests.delete(sender.id);
   }

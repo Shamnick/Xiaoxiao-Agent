@@ -3,7 +3,7 @@
 const creationMetrics = (() => {
   const labels = {
     prepare:'准备请求', submit:'等待服务响应', headers:'已收到响应头', receive:'接收服务响应',
-    asset:'接收生成文件', render:'服务端生成', pollReceive:'读取任务状态', query:'查询任务状态', resume:'连接原视频任务', cancel:'请求取消原任务',
+    asset:'接收生成文件', render:'服务端生成', pollReceive:'读取任务状态', query:'查询任务状态', resume:'连接原任务', cancel:'请求取消原任务',
     download:'下载生成文件', synthesize:'本机合成语音'
   };
   function duration(ms) {
@@ -40,7 +40,7 @@ const creationMetrics = (() => {
     const transfer = live && ['receive','asset','pollReceive'].includes(m.phase) && Number.isFinite(m.partTotal) && m.partTotal > 0 && Number.isFinite(m.partBytes) && m.partBytes <= m.partTotal;
     const serverPercent = live && m.phase === 'render' && Number.isFinite(m.percent) && m.percent >= 0 && m.percent <= 100;
     const heading = card.querySelector('strong');
-    const outcome = m.operation === 'resume' ? {done:'已取回原视频',failed:'查询原任务失败',stopped:'已停止查询'} :
+    const outcome = m.operation === 'resume' ? {done:item.kind === 'image' ? '已取回原图片' : '已取回原视频',failed:'查询原任务失败',stopped:'已停止查询'} :
       m.operation === 'cancel' ? {stopped:item.receipt === 'canceled' ? '服务端已确认取消' : '取消尚未确认',failed:'取消请求失败'} :
       {done:'生成完成', failed:'生成失败', stopped:'已停止'};
     const status = live ? labels[m.phase] || '处理中' :
@@ -59,7 +59,7 @@ const creationMetrics = (() => {
 
     const started = Number.isFinite(m.startedAt) ? new Date(m.startedAt).toLocaleTimeString('zh-CN', {hour12:false}) : null;
     const values = [
-      ['执行方式', m.local ? '本机语音' : ({generate:'生成',resume:'查询原视频',cancel:'取消原视频'})[m.operation]],
+      ['执行方式', m.local ? '本机语音' : ({generate:'生成',resume:item.kind === 'image' ? '查询原图片' : '查询原视频',cancel:'取消原视频'})[m.operation]],
       ['启动至首个响应头', duration(m.headersMs)],
       ['最近 HTTP 状态', m.httpStatus],
       ['累计读取响应体', bytes(m.received)],

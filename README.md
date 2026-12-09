@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/Shamnick/Xiaoxiao-Agent/actions/workflows/ci.yml"><img alt="Tests" src="https://github.com/Shamnick/Xiaoxiao-Agent/actions/workflows/ci.yml/badge.svg"></a>
-  <img alt="Version 0.6.22" src="https://img.shields.io/badge/version-0.6.22-584985">
+  <img alt="Version 0.6.23" src="https://img.shields.io/badge/version-0.6.23-584985">
   <img alt="Electron" src="https://img.shields.io/badge/desktop-Electron-183449">
   <img alt="macOS Apple Silicon" src="https://img.shields.io/badge/source%20tested-macOS%20Apple%20Silicon-6a8b7c">
 </p>
@@ -18,6 +18,7 @@
   <a href="#模型接入">模型接入</a> ·
   <a href="#agent-与工具">Agent 与工具</a> ·
   <a href="docs/usage.md">完整使用指南</a> ·
+  <a href="docs/hybrid-agent.md">混合 Agent 架构</a> ·
   <a href="docs/workflow-coverage.md">工作流对照</a> ·
   <a href="docs/innovation-roadmap.md">六期计划与验收进度</a>
 </p>
@@ -30,7 +31,7 @@ Xiaoxiao Agent 是一个独立开发的多模型桌面工作空间。打开本�
 
 ![对话、创作中心、设置和局部改稿的浅深色界面](docs/images/silk-workspaces.jpg)
 
-> 界面截图使用演示数据。0.6.22 已在开发用 Apple Silicon Mac 从「应用程序」启动并验证对话交付。对外分发仍待正式签名、公证和干净设备验收。任务工具需要模型支持工具调用，视觉实验室需要支持图像输入的模型。
+> 界面截图使用演示数据。0.6.23 已在开发用 Apple Silicon Mac 从「应用程序」启动并验证对话交付。对外分发仍待正式签名、公证和干净设备验收。任务工具需要模型支持工具调用，视觉实验室需要支持图像输入的模型。
 
 在创作中心打开「生成设置」，可以为生图、视频、语音分别选择模型或从服务商目录添加模型 ID。工作室会记住选择及该模型的自定义接口。生图页按模型目录和厂商规格展示可选尺寸与质量，并标注来源。三类工作室默认显示阶段和耗时；展开「运行详情」，可核对本轮可用的数据。文件传输与服务端生成分别计量，未报告的进度不估算。图片实收像素与明确请求的尺寸不符时，会直接在原图下方提醒。要重试旧作品，先确认当前设置，再点「用当前模型与参数重新生成这一轮」。
 

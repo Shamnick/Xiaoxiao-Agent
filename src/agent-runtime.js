@@ -1,9 +1,16 @@
 'use strict';
 
 const Ajv = require('ajv');
-const { randomUUID } = require('node:crypto');
+const { randomUUID, createHash } = require('node:crypto');
 const { AgentContext, DEFAULT_BUDGET, excerpt } = require('./agent-context');
 
+// Keep only a fingerprint in memory. Provider call IDs and object-key order are
+// not part of the operation; order within arrays (e.g. edits) is significant.
+function fingerprint(call) {
+  const args = JSON.stringify(call.args, (_, value) => value && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
+  return createHash('sha256').update(call.name).update(':').update(args).digest('hex');
+}
 function validateBatch(calls, registry) {
   if (calls.length > 16) throw Error('单轮工具请求过多');
   const ids = new Set();
@@ -63,7 +70,7 @@ async function execute(call, tool, signal, onEvent) {
 
 // Only the host marks local, independent reads as shareable. Every other tool
 // creates a barrier, including commands, MCP calls and all user interactions.
-async function dispatchBatch(calls, registry, signal, onEvent, pullUpdate) {
+async function dispatchBatch(calls, registry, signal, onEvent, pullUpdate, failures) {
   const results = [];
   for (let index = 0; index < calls.length;) {
     signal?.throwIfAborted();
@@ -82,10 +89,18 @@ async function dispatchBatch(calls, registry, signal, onEvent, pullUpdate) {
       while (end < calls.length && end - index < 3 && registry.get(calls[end].name).parallelRead === true) end++;
     }
     const group = calls.slice(index, end);
+    const signature = group.length === 1 ? fingerprint(group[0]) : null;
+    if (signature && failures.last === signature && failures.count >= 2) {
+      throw Error('检测到重复失败：' + group[0].name + ' 用相同参数已连续失败两次。未执行第三次，请核对工具记录或补充要求后继续。');
+    }
     const settled = await Promise.allSettled(group.map(call => execute(call, registry.get(call.name), signal, onEvent)));
     for (const item of settled) {
       if (item.status === 'rejected') throw item.reason;
       results.push(item.value);
+      if (signature && item.value.result.is_error) {
+        failures.count = signature === failures.last ? failures.count + 1 : 1;
+        failures.last = signature;
+      } else { failures.last = null; failures.count = 0; }
     }
     index = end;
   }
@@ -100,7 +115,10 @@ async function driveAgent(turn, p, messages, {
   const context = new AgentContext(messages, system.length + JSON.stringify(tools.map(({ name, description, parameters }) => ({ name, description, parameters }))).length);
   const anthropic = p.kind === 'anthropic';
   let total = '', extraTurns = 0, budget = DEFAULT_BUDGET;
+  const failures = {last:null, count:0};
   const addUpdate = text => {
+    failures.last = null;
+    failures.count = 0;
     context.add('input', [{ role: 'user', content: text }]);
     extraTurns = Math.min(8, extraTurns + 1);
   };
@@ -176,7 +194,7 @@ async function driveAgent(turn, p, messages, {
       continue;
     }
     validateBatch(result.calls, registry);
-    const completed = await dispatchBatch(result.calls, registry, signal, onEvent, () => (update ||= takeUserUpdate()));
+    const completed = await dispatchBatch(result.calls, registry, signal, onEvent, () => (update ||= takeUserUpdate()), failures);
     const messages = exchangeMessages(anthropic, result, completed.map(item => item.result));
     context.add('exchange', messages, completed.map(item => item.receipt));
     update ||= takeUserUpdate();
