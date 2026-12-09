@@ -319,7 +319,7 @@ for (const [name, value, expected] of [
     const events = [];
     await runAgent({ ...p, kind: 'anthropic', key: 'fixture', stream: false }, [goal], {
       tools: [actual], operationJournal: { recoveryOperations: run.recoveryOperations, record: op => recordOperation(run, op) },
-      onEvent: e => events.push(e),
+      onEvent: e => { events.push(e); if (e.type === 'tool') recordTool(run, e); },
       request: async (_, opts) => {
         if (++requests === 1) return Response.json({ content: [{ type: 'tool_use', id: 'op', name, input: {} }], stop_reason: 'tool_use' });
         const result = JSON.parse(opts.body).messages.at(-1).content[0];

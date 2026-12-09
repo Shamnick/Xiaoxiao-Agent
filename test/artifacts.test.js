@@ -40,7 +40,11 @@ test('standalone delivery recovers a file written before its receipt and will no
   assert.equal(operations[0].state, 'prepared');
   const before = await fs.stat(target, { bigint: true });
   const recovered = create(async () => assert.fail('recovery must use the persisted destination'), operation => upsertOperation(operations, operation), operations.map(operation => ({ ...operation })));
-  assert.equal((await recovered.execute(input)).recovered, true);
+  const recoveredReceipt = await recovered.execute(input);
+  assert.equal(recoveredReceipt.recovered, true);
+  assert.equal(recoveredReceipt.evidence.existence.status, 'present');
+  assert.equal(recoveredReceipt.evidence.content.status, 'matched');
+  assert.equal(recoveredReceipt.evidence.behavior.status, 'not_run');
   const after = await fs.stat(target, { bigint: true });
   assert.equal(after.ino, before.ino);
   assert.equal(after.mtimeNs, before.mtimeNs);
@@ -103,4 +107,17 @@ test('canceled PDF printing leaves the previous document intact', async t => {
   await assert.rejects(interrupted.execute(input), { name: 'AbortError' });
   assert.equal(await fs.readFile(target, 'utf8'), 'previous');
   assert.deepEqual(await fs.readdir(root), ['活动.pdf']);
+});
+
+test('PDF delivery proves saved bytes while leaving body inspection unknown without a decoder', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'xx-pdf-evidence-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const target = path.join(root, 'report.pdf');
+  const tool = createArtifactTool({ choosePath: async () => target, renderPdf: async () => Buffer.from('%PDF-1.7\nfixture') });
+  const receipt = await tool.execute({ filename: 'report.pdf', content: '# Report' });
+  assert.equal(receipt.verification, 'matched');
+  assert.equal(receipt.evidence.existence.status, 'present');
+  assert.equal(receipt.evidence.content.status, 'matched');
+  assert.equal(receipt.evidence.inspection.kind, 'pdf_text');
+  assert.equal(receipt.evidence.inspection.status, 'unknown');
 });

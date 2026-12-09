@@ -103,7 +103,13 @@ const { Store } = require('../src/store');
         }
       } else {
         assert.equal(message.role,'tool');
-        assert.deepEqual(JSON.parse(message.content), { saved:true, filename:'骑行.html', bytesWritten:Buffer.byteLength(html), verification:'matched' });
+        const saved = JSON.parse(message.content);
+        assert.equal(saved.saved, true);
+        assert.equal(saved.filename, '骑行.html');
+        assert.equal(saved.bytesWritten, Buffer.byteLength(html));
+        assert.equal(saved.verification, 'matched');
+        assert.equal(saved.evidence.existence.status, 'present');
+        assert.equal(saved.evidence.content.status, 'matched');
         event({content:'已保存网页。'}, 'stop');
       }
       res.end();
@@ -157,6 +163,8 @@ const { Store } = require('../src/store');
     assert.equal(trace.events.filter(e=>e.kind==='request').length, requests.length);
     assert.deepEqual(trace.events.filter(e=>['queued','requested','accepted','file','replied'].includes(e.kind)).map(e=>e.kind), ['queued','requested','accepted','file','replied']);
     assert.equal(trace.events.find(e=>e.kind==='file').bytes, Buffer.byteLength(html));
+    assert.equal(trace.events.find(e=>e.kind==='file').evidence.existence.status, 'present');
+    assert.equal(trace.events.find(e=>e.kind==='file').evidence.content.status, 'matched');
     assert(!JSON.stringify(trace).includes(addition));
     await page.locator('#toggleSidebar').click();
     await page.locator('#history [data-session="old"] .session-link').click();

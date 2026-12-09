@@ -233,6 +233,9 @@ async function run() {
     await page.getByText('560 × 440 · PNG', {exact:true}).waitFor();
     assert.equal(await page.locator('.generation-result').getAttribute('alt'), '生成的图片 1');
     assert.equal(await page.locator('.generation-result').evaluate(image => image.naturalWidth), 560);
+    const imageMetrics = page.locator('.creation-turn').first().locator('.creation-telemetry');
+    await imageMetrics.locator('summary').click();
+    await imageMetrics.getByText(/图片 1 · 浏览器解码通过 560 × 440 px/).waitFor();
     await page.locator('#generationEvidence').filter({hasText:'有可预览的作品'}).waitFor();
     await page.locator('#imageSpecNote').filter({hasText:'本连接实测'}).waitFor();
     await page.locator('#imageSpecNote').filter({hasText:'实收 560 × 440'}).waitFor();
@@ -244,7 +247,7 @@ async function run() {
       dialog.showSaveDialog = async () => ({ canceled: false, filePath: target });
     }, saved);
     await page.locator('#saveGeneration').click();
-    await page.waitForFunction(() => document.getElementById('generationStatus').textContent === '作品已导出。');
+    await page.getByText('作品已保存 · SHA-256 回读核对一致',{exact:true}).waitFor();
     assert.equal((await fs.readFile(saved)).toString('base64'), png);
 
     await page.locator('#chooseImageModel').click();
@@ -334,7 +337,7 @@ async function run() {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [target] });
     }, exportDirectory);
     await page.locator('#saveGeneration').click();
-    await page.waitForFunction(() => document.getElementById('generationStatus').textContent.startsWith('已导出 2 张图片'));
+    await page.waitForFunction(() => document.getElementById('generationStatus').textContent.startsWith('已导出 2 个文件 · 逐个回读核对一致'));
     const batchFolders = (await fs.readdir(exportDirectory)).filter(entry => entry.startsWith('Xiaoxiao-image-'));
     assert.equal(batchFolders.length, 1);
     assert.equal((await fs.readdir(path.join(exportDirectory, batchFolders[0]))).length, 2);

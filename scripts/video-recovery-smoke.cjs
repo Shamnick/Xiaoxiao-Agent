@@ -107,7 +107,7 @@ async function waitForNetworkEvent(event, label) {
     const output = path.join(dir,'恢复的视频.mp4');
     await app.evaluate(({dialog},file)=>{dialog.showSaveDialog=async()=>({canceled:false,filePath:file});},output);
     await page.locator('#saveGeneration').click();
-    await page.getByText('作品已导出。',{exact:true}).waitFor();
+    await page.getByText(/作品已保存 · SHA-256 回读核对一致/).waitFor();
     assert.equal(await fs.readFile(output,'utf8'),'test video bytes');
     assert.equal(seen.filter(s=>s.startsWith('POST')).length,1);
     assert(seen.includes('GET /v1/videos/original-task/content'));
@@ -166,7 +166,7 @@ async function waitForNetworkEvent(event, label) {
     });
     await app.evaluate(({dialog}, file) => { dialog.showSaveDialog = async () => ({canceled:false, filePath:file}); }, output);
     await page.locator('#saveGeneration').click();
-    await page.getByText('作品已导出。',{exact:true}).waitFor();
+    await page.getByText(/作品已保存 · SHA-256 回读核对一致/).waitFor();
     assert.deepEqual(await fs.readFile(output), clip);
     const status = 'GET /v1/videos/delivery-task';
     const content = status + '/content';

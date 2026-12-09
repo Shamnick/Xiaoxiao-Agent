@@ -46,9 +46,15 @@ const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwM
     await page.locator('#generationImageModel').selectOption(p.id);
     await page.locator('#generationImagePrompt').fill('重启验证');
     await page.locator('#runGeneration').click();
-    await page.waitForFunction(async () => Object.values(await nova.generation.receipts()).includes('accepted')
-      && Object.values(store.read('video-receipts', {})).some(receipt => receipt.imagePath === '/v1/jobs/first'));
-    const [id, receipt] = Object.entries(store.read('video-receipts', {}))[0];
+    await page.waitForFunction(async () => Object.values(await nova.generation.receipts()).includes('accepted'));
+    const receiptDeadline = Date.now() + 5000;
+    let receiptEntries = Object.entries(store.read('video-receipts', {}));
+    while (!receiptEntries.some(([, row]) => row.imagePath === '/v1/jobs/first') && Date.now() < receiptDeadline) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+      receiptEntries = Object.entries(store.read('video-receipts', {}));
+    }
+    const [id, receipt] = receiptEntries.find(([, row]) => row.imagePath === '/v1/jobs/first') || [];
+    assert(id && receipt, 'accepted image job did not persist its recovery receipt');
     assert.deepEqual(Object.keys(receipt).sort(), ['connection','imagePath','kind']);
     assert.equal(receipt.imagePath, '/v1/jobs/first');
     const exited = once(app.process(),'exit');

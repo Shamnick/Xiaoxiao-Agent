@@ -9,11 +9,12 @@ test('run evidence copies facts, not prompts, arguments, receipts, answers or pa
   T.tool(t,{phase:'start',name:'write_file',detail:'private args'});
   T.interaction(t,'approval'); T.interaction(t,'approval',false);
   T.tool(t,{phase:'end',name:'write_file',outcome:'denied',workspaceFile:'/private/file'});
-  T.delivery(t, 0, { bytesWritten:22, verification:'unconfirmed',path:'/private/file' });
+  T.delivery(t, 0, { bytesWritten:22, verification:'unconfirmed',path:'/private/file', evidence:{version:1,existence:{status:'present',method:'safe-readback',bytes:22},content:{status:'mismatch',method:'sha256-readback'},behavior:{status:'not_run',method:'not_applicable'}} });
   T.finish(t,'replied');
   T.metric(t,{kind:'attempt'});
   assert.equal(t.events.at(-1).kind,'replied');
   assert.equal(t.events.find(e=>e.kind==='file').verified,false);
+  assert.equal(t.events.find(e=>e.kind==='file').evidence.content.status, 'mismatch');
   assert.deepEqual(t.events.map(e=>e.kind),['start','workerRequest','toolStart','approval','denied','toolEnd','file','replied']);
   assert(!JSON.stringify(t).includes('private'));
 });

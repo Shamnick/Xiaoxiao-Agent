@@ -294,11 +294,12 @@ const { _electron: electron } = require('playwright');
       const metrics = page.locator('.creation-telemetry').first();
       await metrics.locator('summary').press('Enter');
       await metrics.getByText('WAV · 1×',{exact:true}).waitFor();
+       await metrics.getByText(/音频 1 · 时长 \d+\.\d{3} 秒/).waitFor();
       assert.doesNotMatch(await metrics.innerText(), /HTTP|响应头|接收字节|服务商|MP3/i);
       const audio = path.join(output || data,'proof-voice.wav');
       await app.evaluate(({dialog},file)=>{dialog.showSaveDialog=async()=>({canceled:false,filePath:file});},audio);
       await node('saveGeneration').click();
-      await page.getByText('作品已导出。',{exact:true}).waitFor();
+      await page.getByText(/作品已保存 · SHA-256 回读核对一致/).waitFor();
       const bytes = await fs.readFile(audio);
       assert.equal(bytes.toString('ascii',8,12),'WAVE');
       assert(bytes.length > 4096);
@@ -312,7 +313,7 @@ const { _electron: electron } = require('playwright');
       assert.equal(await scriptField.inputValue(), manuscript);
       const expected = await clip.locator('audio').getAttribute('src');
       await clip.getByRole('button',{name:'导出这轮作品'}).click();
-      await page.getByText('作品已导出。',{exact:true}).waitFor();
+      await page.getByText(/作品已保存 · SHA-256 回读核对一致/).waitFor();
       assert.equal((await fs.readFile(audio)).toString('base64'), expected.split(',')[1]);
     }
     const check = await page.evaluate(async () => {

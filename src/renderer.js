@@ -1046,13 +1046,36 @@ for (const [id, method, format] of exportOptions) {
     $('draftStatus').textContent = `正在导出 ${format}…`;
     try {
       const saved = await api.draft[method](draftTarget);
-      $('draftStatus').textContent = saved ? `${format} 已保存` : '';
+      $('draftStatus').textContent = saved ? `${format} 已保存 · ${evidenceSummary(saved.evidence) || '写后核验结果未知'}` : '';
     } catch (error) {
       $('draftStatus').textContent = errorMessage(error);
     }
     finally { setExportBusy(false); }
   };
 }
+function evidenceSummary(proof) {
+  if (!proof || proof.version !== 1) return '';
+  const parts = [];
+  const exists = proof.existence?.status;
+  if (exists === 'present') parts.push('文件存在');
+  else if (exists === 'missing') parts.push('文件缺失');
+  else if (exists === 'unknown') parts.push('文件存在性未知');
+  const content = proof.content?.status;
+  if (content === 'matched') parts.push('SHA-256 回读一致');
+  else if (content === 'mismatch') parts.push('文件内容不匹配');
+  else if (content === 'unknown') parts.push('文件内容待核对');
+  const behavior = proof.behavior || {};
+  if (behavior.status === 'passed') parts.push('进程退出码 ' + behavior.exitCode);
+  else if (behavior.status === 'failed') parts.push(behavior.exitCode != null ? '进程退出码 ' + behavior.exitCode : '进程信号 ' + (behavior.signal || '未知'));
+  else if (behavior.status === 'unknown') parts.push('进程结果未知');
+  const inspection = proof.inspection;
+  if (inspection?.kind === 'pdf_text') parts.push('PDF 正文未核验（无解码器）');
+  else if (inspection?.kind === 'image_decode') parts.push(inspection.status === 'decoded' ? '浏览器图像解码通过' : inspection.status === 'failed' ? '浏览器图像解码失败' : '图像解码未知');
+  else if (inspection?.kind === 'audio_duration') parts.push(inspection.status === 'measured' ? '本机测得音频时长 ' + inspection.durationSeconds + ' 秒' : '音频时长未核验');
+  else if (inspection?.kind === 'video_duration') parts.push(inspection.status === 'measured' ? '本机测得视频时长 ' + inspection.durationSeconds + ' 秒' : '视频时长未核验');
+  return parts.join(' · ');
+}
+
 const toolLabels = {
   save_artifact: '保存生成的文件',
   ask_user: '向你提问', update_task_plan: '更新任务清单', save_task_draft: '保存交付物', delegate_analysis: '并行分析',
@@ -1086,7 +1109,7 @@ function renderActivity() {
       status.textContent = `${finished}/${total} 项已结束${failed ? ` · ${failed} 项失败` : ''}${timedOut ? ` · ${timedOut} 项超时` : ''}${canceled ? ` · ${canceled} 项取消` : ''}${!tool.finished && !run ? ' · 已中断' : ''}`;
     } else {
       const completed = tool.name === 'write_file' && tool.workspaceFile ? '已写入' : '已返回';
-      status.textContent = toolOutcomes[tool.outcome] || (tool.finished ? completed : run ? '处理中' : '结果未确认');
+      status.textContent = [toolOutcomes[tool.outcome] || (tool.finished ? completed : run ? '处理中' : '结果未确认'), evidenceSummary(tool.evidence)].filter(Boolean).join(' · ');
     }
     item.dataset.status = tool.outcome || (tool.finished ? 'completed' : run ? 'in_progress' : 'pending');
     item.append(title, status);

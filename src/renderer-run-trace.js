@@ -11,6 +11,22 @@ const renderRunTrace = (() => {
     replied:'模型回复结束', stopped:'用户停止任务', timeout:'本机等待超时', failed:'执行未完成'
   };
   const time = new Intl.DateTimeFormat('zh-CN', {hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit'});
+  const proofText = proof => {
+    if (!proof || proof.version !== 1) return '';
+    const parts = [];
+    if (proof.existence?.status === 'present') parts.push('文件存在');
+    if (proof.existence?.status === 'missing') parts.push('文件缺失');
+    if (proof.content?.status === 'matched') parts.push('SHA-256 回读一致');
+    if (proof.content?.status === 'mismatch') parts.push('字节不匹配');
+    if (proof.content?.status === 'unknown') parts.push('内容待核对');
+    if (proof.behavior?.status === 'passed') parts.push('进程退出码 ' + proof.behavior.exitCode);
+    if (proof.behavior?.status === 'failed') parts.push(proof.behavior.exitCode != null ? '进程退出码 ' + proof.behavior.exitCode : '进程信号 ' + (proof.behavior.signal || '未知'));
+    if (proof.inspection?.kind === 'pdf_text') parts.push('PDF 正文未核验（无解码器）');
+    if (proof.inspection?.kind === 'image_decode') parts.push(proof.inspection.status === 'decoded' ? '图像浏览器解码通过' : '图像解码未通过');
+    if (proof.inspection?.kind === 'audio_duration') parts.push(proof.inspection.status === 'measured' ? '音频时长 ' + proof.inspection.durationSeconds + ' 秒' : '音频时长未核验');
+    if (proof.inspection?.kind === 'video_duration') parts.push(proof.inspection.status === 'measured' ? '视频时长 ' + proof.inspection.durationSeconds + ' 秒' : '视频时长未核验');
+    return parts.join(' · ');
+  };
   return function render(article, trace, artifacts) {
     if (!article || !trace) return;
     let details = article.querySelector('.run-trace');
@@ -34,9 +50,10 @@ const renderRunTrace = (() => {
         const item = document.createElement('li'), stamp = document.createElement('time');
         stamp.textContent = time.format(event.at);
         let label = labels[event.kind];
-        if (event.kind === 'file') label = (artifacts?.[event.index]?.name || '交付文件') + ' · ' + event.bytes + ' B · ' + (event.verified ? '写后字节核对一致' : '已写入，内容待核对');
+        if (event.kind === 'file') label = [artifacts?.[event.index]?.name || '交付文件', event.bytes + ' B', proofText(event.evidence) || (event.verified ? '写后字节核对一致' : '已保存，内容待核对')].join(' · ');
         if (['toolStart','toolEnd','toolSkip'].includes(event.kind)) label = (toolLabels[event.name] || event.name) + ' · ' + ({toolStart:'开始执行', toolEnd:toolOutcomes[event.outcome] || '已返回', toolSkip:'已跳过'}[event.kind]);
-        item.append(stamp, document.createTextNode((label || '本机事件') + (event.ms == null ? '' : ' · ' + event.ms + ' ms')));
+        const proof = ['toolStart','toolEnd','toolSkip'].includes(event.kind) ? proofText(event.evidence) : '';
+        item.append(stamp, document.createTextNode((label || '本机事件') + (proof ? ' · ' + proof : '') + (event.ms == null ? '' : ' · ' + event.ms + ' ms')));
         list.append(item);
       }
       panel.append(note, list);

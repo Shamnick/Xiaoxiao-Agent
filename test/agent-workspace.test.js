@@ -107,9 +107,10 @@ for (const kind of ['anthropic', 'openai-compatible']) {
 test('a nonzero command completion is a failed check in the model result and journal', async () => {
   const journal = {tools:[]};
   let round = 0;
+  const events = [];
   await runAgent({kind:'anthropic', model:'fixture', key:'fixture', baseUrl:'http://fixture'}, [{role:'user',content:'核对'}], {
     tools:[{name:'run_command',parameters:{type:'object'},execute:() => ({code:2, signal:null, stderr:'bad assertion'})}],
-    onEvent:e => { if (e.type === 'tool') recordTool(journal,e); },
+    onEvent:e => { events.push(e); if (e.type === 'tool') recordTool(journal,e); },
     request: async (_,opts) => {
       if (!round++) return Response.json({content:[{type:'tool_use',name:'run_command',id:'run',input:{}}],stop_reason:'tool_use'});
       const result = JSON.parse(opts.body).messages.at(-1).content[0];
@@ -119,4 +120,7 @@ test('a nonzero command completion is a failed check in the model result and jou
     }
   });
   assert.equal(journal.tools[0].outcome, 'command_failed');
+  assert.equal(journal.tools[0].evidence.behavior.status, 'failed');
+  assert.equal(journal.tools[0].evidence.behavior.exitCode, 2);
+  assert.equal(events.find(event => event.phase === 'end').evidence.behavior.status, 'failed');
 });

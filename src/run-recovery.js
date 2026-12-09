@@ -1,6 +1,7 @@
 const { randomUUID } = require('node:crypto');
 const { basename } = require('node:path');
 const { digest, upsertOperation } = require('./operation-journal');
+const { publicEvidence } = require('./delivery-evidence');
 const MAX_PARTIAL = 24000;
 const MAX_TOOLS = 24;
 const MAX_SOURCE_REFERENCES = 32;
@@ -66,7 +67,7 @@ function recordSource(run, source) {
   }
 }
 
-function recordTool(run, { name, eventId, phase, progress, outcome, workspaceFile }) {
+function recordTool(run, { name, eventId, phase, progress, outcome, workspaceFile, evidence }) {
   if (phase === 'start' || phase === 'skip') {
     run.tools.push(phase === 'skip' ? { name, finished: true, outcome: 'skipped' } : { name, finished: false, ...(eventId && { eventId }) });
     if (run.tools.length > MAX_TOOLS) run.tools.shift();
@@ -78,6 +79,8 @@ function recordTool(run, { name, eventId, phase, progress, outcome, workspaceFil
     tool.finished = true;
     if (outcome) tool.outcome = outcome;
     if (workspaceFile) tool.workspaceFile = workspaceFile;
+    const proof = publicEvidence(evidence);
+    if (proof) tool.evidence = proof;
   }
   if (phase === 'progress') tool.progress = progress;
 }

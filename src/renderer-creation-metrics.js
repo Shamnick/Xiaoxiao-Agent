@@ -70,7 +70,14 @@ const creationMetrics = (() => {
       ['模型', m.local ? null : item.modelLabel],
       [m.local ? '合成参数' : '请求参数', requestSummary(m)],
       ['排队用时 · 本机', duration(m.queuedMs)],
-      ['输出文件', Number.isSafeInteger(m.outputs) ? `${m.outputs} 个 · ${bytes(m.outputBytes) || '大小未知'}` : null]
+      ['输出文件', Number.isSafeInteger(m.outputs) ? `${m.outputs} 个 · ${bytes(m.outputBytes) || '大小未知'}` : null],
+      ['媒体实测', Array.isArray(m.assetEvidence) && m.assetEvidence.length ? m.assetEvidence.map((evidence, index) => {
+        if (!evidence) return `第 ${index + 1} 项待解码`;
+        const proof = evidence.inspection || {};
+        if (proof.kind === 'image_decode') return `图片 ${index + 1} · ${proof.status === 'decoded' ? `浏览器解码通过 ${proof.width} × ${proof.height} px` : proof.status === 'failed' ? '浏览器解码失败' : '解码结果未知'}`;
+        if (proof.kind === 'audio_duration') return `音频 ${index + 1} · ${proof.status === 'measured' ? `时长 ${proof.durationSeconds.toFixed(3)} 秒` : proof.status === 'failed' ? '媒体解码失败' : '时长未知'}`;
+        return `视频 ${index + 1} · ${proof.status === 'measured' ? `时长 ${duration(proof.durationSeconds * 1000)}` : proof.status === 'failed' ? '媒体解码失败' : '时长未知'}`;
+      }).join('；') : item.state === 'done' ? '作品尚未进入预览解码' : null]
     ];
     const dl = card.querySelector('dl');
     for (const [i, [label, value]] of values.entries()) {

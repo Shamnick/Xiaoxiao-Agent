@@ -552,6 +552,16 @@ function readAssets(id) {
   return unsavedAssets.get(id) || archiveOperation('readonly', (_, media) => media.get(id));
 }
 
+async function recordAssetInspection(id, index, kind, result) {
+  const item = generationHistory.find(row => row.id === id);
+  if (!item) return;
+  item.metrics ||= {};
+  const evidence = item.metrics.assetEvidence ||= [];
+  evidence[index] = XiaoxiaoDeliveryEvidence.mediaEvidence(kind, result);
+  await archiveOperation('readwrite', records => records.put(item)).catch(() => {});
+  creationMetrics.update(item, runningCreation?.item === item ? performance.now() - runningCreation.startTick : 0);
+}
+
 const previewObserver = new IntersectionObserver(entries => {
   for (const entry of entries) {
     if (!entry.isIntersecting) continue;
@@ -589,7 +599,10 @@ function renderAssets(output, assets, requestedSize) {
           mismatch.hidden = false;
         }
         void recordMediaPreview(output.dataset.id);
+        void element.decode().then(() => recordAssetInspection(output.dataset.id, index, 'image', { status: 'decoded', width: element.naturalWidth, height: element.naturalHeight }))
+          .catch(() => recordAssetInspection(output.dataset.id, index, 'image', { status: 'failed' }));
       };
+      element.onerror = () => { void recordAssetInspection(output.dataset.id, index, 'image', { status: 'failed' }); };
       element.src = source;
       const thumbnail = document.createElement('button');
       thumbnail.type = 'button';
@@ -620,8 +633,13 @@ function renderAssets(output, assets, requestedSize) {
       element.preload = 'metadata';
     }
     element.onloadedmetadata = () => {
-      if (Number.isFinite(element.duration) && element.duration > 0) void recordMediaPreview(output.dataset.id);
+      const durationSeconds = Number.isFinite(element.duration) && element.duration > 0 ? element.duration : null;
+      if (durationSeconds) {
+        void recordMediaPreview(output.dataset.id);
+        void recordAssetInspection(output.dataset.id, index, asset.mimeType.startsWith('audio/') ? 'audio' : 'video', { status: 'measured', durationSeconds });
+      } else void recordAssetInspection(output.dataset.id, index, asset.mimeType.startsWith('audio/') ? 'audio' : 'video', { status: 'unknown' });
     };
+    element.onerror = () => { void recordAssetInspection(output.dataset.id, index, asset.mimeType.startsWith('audio/') ? 'audio' : 'video', { status: 'failed' }); };
     element.src = source;
     output.append(element);
   }
@@ -1246,9 +1264,17 @@ async function exportCreation(item) {
     const assets = await readAssets(item.id);
     if (!assets?.length) throw Error('此记录没有可导出的作品。');
     if (assets.length > 1) {
-      const directory = await api.generation.saveAll({ kind: item.kind, assets });
-      if (directory) $('generationStatus').textContent = `已导出 ${assets.length} 张图片 · ${directory}`;
-    } else if (await api.generation.save({ ...assets[0], kind: item.kind })) $('generationStatus').textContent = '作品已导出。';
+      const receipt = await api.generation.saveAll({ kind: item.kind, assets });
+      if (receipt?.directory) {
+        const matched = receipt.files?.length === assets.length && receipt.files.every(file => file.evidence?.content?.status === 'matched');
+        $('generationStatus').textContent = `已导出 ${assets.length} 个文件 · ${matched ? '逐个回读核对一致' : '部分内容待核对'} · ${receipt.directory}`;
+      }
+    } else {
+      const receipt = await api.generation.save({ ...assets[0], kind: item.kind });
+      if (receipt?.saved) $('generationStatus').textContent = receipt.evidence?.content?.status === 'matched'
+        ? `作品已保存 · SHA-256 回读核对一致${receipt.evidence.inspection?.kind === 'pdf_text' ? ' · PDF 正文未核验' : ''}`
+        : '作品已保存，内容待核对。';
+    }
   } catch (error) { $('generationStatus').textContent = errorMessage(error); }
 }
 $('saveGeneration').onclick = () => exportCreation(currentTurns().findLast(isCompleted));

@@ -86,7 +86,7 @@ async function run() {
       const output = path.join(dir,'restored.png');
       await app.evaluate(({dialog},file)=>{dialog.showSaveDialog=async()=>({canceled:false,filePath:file});},output);
       await page.locator('#saveGeneration').click();
-      await page.getByText('作品已导出。',{exact:true}).waitFor();
+      await page.getByText(/作品已保存 · SHA-256 回读核对一致/).waitFor();
       assert.equal((await fs.readFile(output)).toString('base64'),png);
       assert.equal(requests,before);
       await close();

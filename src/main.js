@@ -16,6 +16,8 @@ const { imageSpec } = require('./image-spec');
 const { scopeIdentity, approvalPresentation } = require('./approval-policy');
 const CapabilityEvidence = require('./model-capabilities');
 const { imageDimensions } = require('./media-dimensions');
+const { verifyFileEvidence } = require('./write-verification');
+const { fileEvidence } = require('./delivery-evidence');
 function capabilityEvidence(connection, operation) {
   try { return CapabilityEvidence.list(capabilityStore, connection, operation); }
   catch (error) { console.error('Could not read model capability evidence:', error.message); return []; }
@@ -55,6 +57,13 @@ if (smoke && process.env.XIAOXIAO_ANALYSIS_TIMEOUTS_MS) {
 }
 const showDesktopWindow = !smoke || process.env.XIAOXIAO_SMOKE_SHOW === '1';
 const dataRoot=smoke||path.join(app.getPath('appData'),'Xiaoxiao Agent');
+async function saveVerifiedFile(target, input, extension) {
+  const bytes = Buffer.isBuffer(input) ? input : Buffer.from(input, 'utf8');
+  await fs.promises.writeFile(target, bytes, { mode: 0o600 });
+  const readback = await verifyFileEvidence(target, { expectedBytes: bytes.length, expectedHash: createHash('sha256').update(bytes).digest('hex') });
+  const evidence = fileEvidence(readback, extension);
+  return { saved: true, filename: path.basename(target), bytesWritten: bytes.length, verification: readback.existence.status === 'present' && readback.content.status === 'matched' ? 'matched' : 'unconfirmed', evidence };
+}
 for(const dir of ['Session','CrashDumps','logs'])fs.mkdirSync(path.join(dataRoot,dir),{recursive:true,mode:0o700});
 app.setPath('userData',dataRoot);
 app.setPath('sessionData',path.join(dataRoot,'Session'));
@@ -333,8 +342,7 @@ handle('generation:save', async (sender, input) => {
     defaultPath, filters: [{ name: extension.toUpperCase(), extensions: [extension] }]
   });
   if (result.canceled || sender.isDestroyed()) return false;
-  await fs.promises.writeFile(result.filePath, bytes, { mode: 0o600 });
-  return true;
+  return await saveVerifiedFile(result.filePath, bytes, extension);
 });
 handle('generation:saveAll', async (sender, input) => {
   if (!input || !['image', 'video', 'audio'].includes(input.kind) || !Array.isArray(input.assets)
@@ -346,7 +354,7 @@ handle('generation:saveAll', async (sender, input) => {
     if (!extension) throw Error('结果中包含不支持导出的格式');
     const bytes = Buffer.from(asset.data, 'base64');
     if (!bytes.length || bytes.length > 64 * 1024 * 1024) throw Error('单个生成结果超过 64 MiB 限制');
-    return { filename: `xiaoxiao-${input.kind}-${String(index + 1).padStart(2, '0')}.${extension}`, bytes };
+    return { filename: `xiaoxiao-${input.kind}-${String(index + 1).padStart(2, '0')}.${extension}`, extension, bytes };
   });
   if (assets.reduce((total, asset) => total + asset.bytes.length, 0) > 128 * 1024 * 1024) throw Error('批量生成结果超过 128 MiB 限制');
   const result = await dialog.showOpenDialog(BrowserWindow.fromWebContents(sender), {
@@ -361,14 +369,17 @@ handle('generation:saveAll', async (sender, input) => {
   await fs.promises.mkdir(staging, { mode: 0o700 });
   try {
     for (const asset of assets) {
-      await fs.promises.writeFile(path.join(staging, asset.filename), asset.bytes, { flag: 'wx', mode: 0o600 });
+      const target = path.join(staging, asset.filename);
+      await fs.promises.writeFile(target, asset.bytes, { flag: 'wx', mode: 0o600 });
+      const readback = await verifyFileEvidence(target, { expectedBytes: asset.bytes.length, expectedHash: createHash('sha256').update(asset.bytes).digest('hex') });
+      asset.evidence = fileEvidence(readback, asset.extension);
     }
     await fs.promises.rename(staging, destination);
   } catch (error) {
     await fs.promises.rm(staging, { recursive: true, force: true });
     throw error;
   }
-  return destination;
+  return { directory: destination, files: assets.map(({ filename, bytes, evidence }) => ({ filename, bytesWritten: bytes.length, verification: evidence.content.status === 'matched' ? 'matched' : 'unconfirmed', evidence })) };
 });
 function projects() { return store.read('projects', []); }
 function project(id) {
@@ -668,8 +679,7 @@ handle('conversations:export',async(sender,id)=>{
       .map(update => `${SteeringUpdates.title(update, false)}：${update.text}`);
     return [`## ${message.role === 'user' ? '用户' : '助手'}`, message.content, ...clarifications, ...updates].join('\n\n');
   });
-  await fs.promises.writeFile(r.filePath, ['# ' + c.title, ...turns].join('\n\n'), { mode: 0o600 });
-  return true;
+  return await saveVerifiedFile(r.filePath, ['# ' + c.title, ...turns].join('\n\n'), 'md');
 });
 function draftFilename(title, extension) {
   return (title.replace(/[^\p{L}\p{N} _-]/gu, '_') || 'Xiaoxiao-draft') + extension;
@@ -685,8 +695,7 @@ handle('draft:export', async (sender, target) => {
     defaultPath: draftFilename(draft.title, '.md'), filters: [{ name: 'Markdown', extensions: ['md'] }]
   });
   if (result.canceled) return false;
-  await fs.promises.writeFile(result.filePath, draft.markdown, { mode: 0o600 });
-  return true;
+  return await saveVerifiedFile(result.filePath, draft.markdown, 'md');
 });
 handle('draft:exportDocx', async (sender, target) => {
   const draft = exportDraft(target);
@@ -695,8 +704,7 @@ handle('draft:exportDocx', async (sender, target) => {
   });
   if (result.canceled || sender.isDestroyed()) return false;
   const { draftDocx } = require('./draft-docx');
-  await fs.promises.writeFile(result.filePath, await draftDocx(draft), { mode: 0o600 });
-  return true;
+  return await saveVerifiedFile(result.filePath, await draftDocx(draft), 'docx');
 });
 async function renderDraftPdf(draft) {
   const printWindow = new BrowserWindow({
@@ -728,8 +736,7 @@ handle('draft:exportPdf', async (sender, target) => {
   });
   if (result.canceled || sender.isDestroyed()) return false;
   const pdf = await renderDraftPdf(draft);
-  await fs.promises.writeFile(result.filePath, pdf, { mode: 0o600 });
-  return true;
+  return await saveVerifiedFile(result.filePath, pdf, 'pdf');
 });
 handle('workspace:pick',async(sender,id)=>{
   idle(id);const r=await dialog.showOpenDialog(BrowserWindow.fromWebContents(sender),{properties:['openDirectory']});
@@ -1152,7 +1159,7 @@ async function runConversation(sender, { conversationId, text, attachmentId, att
         Trace.delivery(run.trace, artifacts.findIndex(file => file.path === saved.path), saved);
         persist(c);
         publishTrace();
-        return { saved: true, filename: path.basename(saved.path), bytesWritten: saved.bytesWritten, verification: saved.verification };
+        return { saved: true, filename: path.basename(saved.path), bytesWritten: saved.bytesWritten, verification: saved.verification, evidence: saved.evidence };
       } });
     }
     const sourceTool = projectSourceTool(activeProject?.sources);

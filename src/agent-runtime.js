@@ -4,6 +4,7 @@ const Ajv = require('ajv');
 const { randomUUID } = require('node:crypto');
 const { AgentContext, DEFAULT_BUDGET, excerpt } = require('./agent-context');
 const { operationKey } = require('./operation-journal');
+const { commandEvidence, publicEvidence } = require('./delivery-evidence');
 
 // Keep only a fingerprint in memory. Provider call IDs and object-key order are
 // not part of the operation; order within arrays (e.g. edits) is significant.
@@ -82,7 +83,7 @@ async function execute(call, tool, signal, onEvent, journal) {
   }
   const fileChange = name === 'write_file' || name === 'edit_file';
   onEvent({ type: 'tool', eventId, name, phase: 'start', detail: JSON.stringify(call.args).slice(0, 4000) });
-  let text, outcome, workspaceFile, filename, returned = false;
+  let text, outcome, workspaceFile, filename, evidence, returned = false;
   try {
     const value = await tool.execute(call.args);
     returned = true;
@@ -98,9 +99,13 @@ async function execute(call, tool, signal, onEvent, journal) {
     if (fileChange || name === 'save_artifact') {
       if (value.verification === 'matched') outcome = 'verified';
       if (value.verification === 'unconfirmed') outcome = 'unconfirmed';
+      evidence = publicEvidence(value.evidence);
     }
     if (name.startsWith('mcp_') && value?.isError === true) outcome = 'remote_failed';
-    if (name === 'run_command') outcome = value.code === 0 && !value.signal ? 'exited' : 'command_failed';
+    if (name === 'run_command') {
+      outcome = value.code === 0 && !value.signal ? 'exited' : 'command_failed';
+      evidence = commandEvidence(value);
+    }
   } catch (error) {
     if (signal?.aborted) throw error;
     text = '工具执行失败：' + error.message;
@@ -114,10 +119,10 @@ async function execute(call, tool, signal, onEvent, journal) {
     else journal.currentOperations.delete(key);
   }
   text = excerpt(String(text), 100000);
-  onEvent({ type: 'tool', eventId, name, phase: 'end', detail: text.slice(0, 4000), outcome, workspaceFile });
+  onEvent({ type: 'tool', eventId, name, phase: 'end', detail: text.slice(0, 4000), outcome, workspaceFile, ...(evidence && { evidence }) });
   return {
     result: { type: 'tool_result', tool_use_id: call.id, content: text, ...(errorOutcomes.has(outcome) && { is_error: true }) },
-    receipt: { name, outcome: outcome || 'returned', ...(workspaceFile && { workspaceFile }), ...(filename && { filename }) }
+    receipt: { name, outcome: outcome || 'returned', ...(workspaceFile && { workspaceFile }), ...(filename && { filename }), ...(evidence && { evidence }) }
   };
 }
 

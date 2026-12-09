@@ -4,7 +4,8 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 
-const { verifyWrittenText, verifyWrittenDigest } = require('./write-verification');
+const { verifyFileEvidence } = require('./write-verification');
+const { fileEvidence } = require('./delivery-evidence');
 const { operationKey, digest } = require('./operation-journal');
 
 const formats = Object.freeze({
@@ -71,11 +72,12 @@ function createArtifactTool({ choosePath, signal, renderPdf, recoveryOperations 
         if (typeof target !== 'string' || !path.isAbsolute(target) || !format.extensions.includes(path.extname(target).slice(1).toLowerCase())) {
           throw Object.assign(new Error('结果未知：保存目标记录不完整，未重新提交。'), { code: 'WORKSPACE_OPERATION_UNKNOWN' });
         }
-        if (await verifyWrittenDigest(target, previous) === 'matched') {
+        const readback = await verifyFileEvidence(target, { expectedBytes: previous.bytesWritten, expectedHash: previous.afterHash });
+        if (readback.existence.status === 'present' && readback.content.status === 'matched') {
           const recovered = { ...previous, state: 'committed', outcome: 'verified', recoveryResolved: true };
           await onOperation?.(recovered);
           Object.assign(previous, recovered);
-          return { path: target, bytesWritten: previous.bytesWritten, extension, verification: 'matched', recovered: true };
+          return { path: target, bytesWritten: previous.bytesWritten, extension, verification: 'matched', evidence: fileEvidence(readback, extension), recovered: true };
         }
         const current = await inspectTarget(target);
         if (previous.state !== 'prepared' || current !== previous.beforeState) {
@@ -114,7 +116,9 @@ function createArtifactTool({ choosePath, signal, renderPdf, recoveryOperations 
       } finally {
         await fs.rm(temporary, { force: true }).catch(() => {});
       }
-      const verification = await verifyWrittenText(target, bytes);
+      const readback = await verifyFileEvidence(target, { expectedBytes: bytes.length, expectedHash: digest(bytes) });
+      const verification = readback.existence.status === 'present' && readback.content.status === 'matched' ? 'matched' : 'unconfirmed';
+      const evidence = fileEvidence(readback, extension);
       const recorded = {
         ...previous,
         id: operationId,
@@ -130,7 +134,7 @@ function createArtifactTool({ choosePath, signal, renderPdf, recoveryOperations 
       };
       await onOperation?.(recorded);
       if (previous) Object.assign(previous, recorded);
-      return { path: target, bytesWritten: bytes.length, extension, verification };
+      return { path: target, bytesWritten: bytes.length, extension, verification, evidence };
     }
   };
 }

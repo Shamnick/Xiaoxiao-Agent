@@ -7,7 +7,8 @@ const { inspect, workspaceDiff, applyReviewedWrite } = require('./workspace-revi
 const { searchWorkspace } = require('./workspace-search');
 const { relativeSegments } = require('./workspace-files');
 const { replaceUnique } = require('./workspace-editor');
-const { verifyWrittenText, verifyWrittenDigest } = require('./write-verification');
+const { verifyFileEvidence } = require('./write-verification');
+const { fileEvidence } = require('./delivery-evidence');
 const { operationKey, digest } = require('./operation-journal');
 const LIMIT = 64 * 1024;
 
@@ -64,16 +65,17 @@ async function createTools({ workspace, approve, signal, mcp, onWrite, onOperati
       } catch (error) { check(); }
       throw Object.assign(new Error('工作目录已变更。请重新选择工作目录。'), { code: 'WORKSPACE_CHANGED' });
     }
-    let review, bytesWritten, verification, recovering = false;
+    let review, bytesWritten, verification, evidence, recovering = false;
     try {
       const before = await inspect(target, signal);
       const beforeHash = before ? digest(before.buffer) : null;
       if (previous) {
-        if (beforeHash === previous.afterHash && await verifyWrittenDigest(target, previous, verifyParent) === 'matched') {
+        const readback = await verifyFileEvidence(target, { expectedBytes: previous.bytesWritten, expectedHash: previous.afterHash }, verifyParent);
+        if (beforeHash === previous.afterHash && readback.existence.status === 'present' && readback.content.status === 'matched') {
           const recovered = { ...previous, state: 'committed', recoveryResolved: true };
           await onOperation?.(recovered);
           Object.assign(previous, recovered);
-          return { path: relative, bytesWritten: 0, unchanged: true, recovered: true, verification: 'matched' };
+          return { path: relative, bytesWritten: 0, unchanged: true, recovered: true, verification: 'matched', evidence: fileEvidence(readback, path.extname(relative).slice(1)) };
         }
         if (previous.state === 'prepared' && beforeHash === previous.beforeHash) recovering = true;
         else {
@@ -93,7 +95,10 @@ async function createTools({ workspace, approve, signal, mcp, onWrite, onOperati
         Object.assign(previous, uncertain);
         throw Object.assign(new Error('结果未知：恢复计算出的目标与已审批内容不一致。为保留文件，未继续写入。'), { code: 'WORKSPACE_OPERATION_UNKNOWN' });
       }
-      if (before && before.text === content) return { path: relative, bytesWritten: 0, unchanged: true };
+      if (before && before.text === content) {
+        const readback = await verifyFileEvidence(target, { expectedBytes: bytesWritten, expectedHash: afterHash }, verifyParent);
+        return { path: relative, bytesWritten: 0, unchanged: true, verification: readback.content.status === 'matched' ? 'matched' : 'unconfirmed', evidence: fileEvidence(readback, path.extname(relative).slice(1)) };
+      }
       review = { ...workspaceDiff(relative, before?.text ?? null, content), workspace: root };
       if (!recovering) {
         const title = fullPreview ? 'Write workspace file (' + bytesWritten + ' bytes, full preview)' : 'Edit workspace file';
@@ -103,7 +108,9 @@ async function createTools({ workspace, approve, signal, mcp, onWrite, onOperati
         await onOperation?.({ id: operationId, key, name: toolName, state: 'prepared', path: relative, workspaceHash: digest(root), beforeHash, afterHash, bytesWritten });
       }
       await applyReviewedWrite({ target, content, before, verifyParent, signal });
-      verification = await verifyWrittenText(target, content, verifyParent);
+      const readback = await verifyFileEvidence(target, { expectedBytes: bytesWritten, expectedHash: afterHash }, verifyParent);
+      verification = readback.existence.status === 'present' && readback.content.status === 'matched' ? 'matched' : 'unconfirmed';
+      evidence = fileEvidence(readback, path.extname(relative).slice(1));
       const recorded = {
         id: operationId, key, name: toolName,
         state: verification === 'matched' ? 'committed' : 'unknown',
@@ -117,7 +124,7 @@ async function createTools({ workspace, approve, signal, mcp, onWrite, onOperati
       throw error;
     }
     onWrite?.(review);
-    return { path: relative, bytesWritten, verification };
+    return { path: relative, bytesWritten, verification, evidence };
   }
   const tools = [
     {
