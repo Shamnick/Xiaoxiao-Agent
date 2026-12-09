@@ -1446,6 +1446,17 @@ $('connectModel').onclick = () => {
   openSettings();
 };
 $('closeSettings').onclick=()=>$('settingsDialog').close();
+$('localDiagnostics').ontoggle = async () => {
+  if (!$('localDiagnostics').open) return;
+  try {
+    $('diagnosticsPreview').textContent=JSON.stringify(await api.diagnostics.preview(),null,2);
+    $('saveDiagnostics').disabled=false;
+  } catch(error) {status(errorMessage(error),true);}
+};
+$('saveDiagnostics').onclick = () => settingsAction(async () => {
+  const result=await api.diagnostics.save();
+  status(result?.verification === 'matched' ? '诊断文件已保存并核验' : result ? '诊断文件已保存' : '已取消保存');
+});
 const settingTabs = ['general', 'provider', 'mcp'];
 function setTab(id) {
   for (const name of settingTabs) {

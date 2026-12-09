@@ -581,6 +581,10 @@
           <label id="voiceInterruptionSetting">朗读时插话<select id="voiceInterruption"><option value="manual">点听写按钮打断</option><option value="microphone">开口打断 · 使用麦克风</option></select></label>
           <label>发送消息<select id="sendKey"><option value="enter">Enter 发送</option><option value="modifier">⌘ / Ctrl + Enter 发送</option></select></label>
         </div>
+        <details id="localDiagnostics"><summary>本机诊断信息</summary>
+          <pre id="diagnosticsPreview" aria-label="诊断文件预览"></pre>
+          <button type="button" id="saveDiagnostics" class="quiet" disabled>保存诊断文件…</button>
+        </details>
       </section>
       <section id="providerPanel" role="tabpanel" aria-labelledby="providerTab">
         <div class="provider-layout">

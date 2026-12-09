@@ -1087,6 +1087,16 @@ function preferences() {
   return { voiceInterruption: 'manual', appearance: 'dark', conversationScene: 'silk', readingFont: 'serif', textSize: 'standard', sendKey: 'enter', defaultModel: '',
     ...store.read('preferences', {}) };
 }
+function diagnosticSummary() {
+  return {application:app.getName(),version:app.getVersion(),platform:process.platform,arch:process.arch,
+    electron:process.versions.electron,chromium:process.versions.chrome,node:process.versions.node,packaged:app.isPackaged};
+}
+handle('diagnostics:preview',diagnosticSummary);
+handle('diagnostics:save', async sender => {
+  const result=await dialog.showSaveDialog(BrowserWindow.fromWebContents(sender),{defaultPath:'xiaoxiao-diagnostics.json'});
+  if (result.canceled) return null;
+  return saveVerifiedFile(result.filePath,JSON.stringify(diagnosticSummary(),null,2),'json');
+});
 handle('preferences:get', () => preferences());
 handle('preferences:set', (_, { key, value }) => {
   if (key === 'defaultModel' ? value !== '' && !providerChoices().some(row => row.id === value)

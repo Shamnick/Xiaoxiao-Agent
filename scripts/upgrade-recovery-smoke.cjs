@@ -93,9 +93,17 @@ async function run() {
       return version;
     }
     const to = await verify(profile);
+    await launch(newExe,profile);
+    const newId=await page.evaluate(async id=>(await nova.conversations.create({title:'升级后新增',providerId:id})).id,ids.providerId);
+    await close();
+    assert.equal(await launch(oldExe,profile),from);
+    assert(await page.evaluate(async id=>(await nova.conversations.list()).some(c=>c.id===id && c.title==='升级后新增'),newId));
+    assert.equal((await fs.readFile(path.join(profile,'restored.png'))).toString('base64'),png);
+    await close();
+    await verify(profile);
     await fs.cp(backup,restored,{recursive:true});
     await verify(restored);
-    const report = {from,to,platform:process.platform,arch:process.arch,upgrade:true,restored:true,
+    const report = {from,to,platform:process.platform,arch:process.arch,upgrade:true,restored:true,rollbackPreservedNewData:true,
       verified:['messages','pin','model connection','preferences','media history','unsent draft','export bytes'],repeatRequests:requests-before};
     if (qa) {
       await fs.mkdir(qa,{recursive:true});
