@@ -28,8 +28,9 @@ function recordTool(run, { name, eventId, phase, progress, outcome, workspaceFil
   if (phase === 'progress') tool.progress = progress;
 }
 
-function failRun(conversation, message, partial = conversation.pendingRun.partial) {
+function failRun(conversation, message, partial = conversation.pendingRun.partial, status = 'interrupted') {
   const { pendingRun } = conversation;
+  require('./run-trace').finish(pendingRun.trace, status);
   const messages = [...conversation.messages];
   messages[pendingRun.userIndex] = { ...messages[pendingRun.userIndex], failed: true };
   messages.push({ role: 'assistant', content: partial || '任务未完成', failed: true, error: message, ...(pendingRun.metrics && { metrics: pendingRun.metrics }), recovery: pendingRun, ...(pendingRun.artifacts && {artifacts: pendingRun.artifacts}) });

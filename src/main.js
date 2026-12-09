@@ -4,6 +4,7 @@ const { workspaceGuidance, withGuidance } = require('./workspace-guidance');
 const { MAX_PARTIAL, beginCheckpoint, recordTool, failRun, resumeContext } = require('./run-recovery');
 const {Store}=require('./store');
 const SteeringUpdates = require('./steering-updates');
+const Trace = require('./run-trace');
 const proof = require('./proof-versions');
 const proofRequests = new Map();
 const { emptyMetrics, applyMetric } = require('./conversation-metrics');
@@ -81,8 +82,8 @@ function sendToWindow(channel, payload) {
   if (contents && !contents.isDestroyed() && contents.getURL() === pageUrl) contents.send(channel, payload);
 }
 
-function runSnapshot({ conversationId, requestId, text, status, interaction, stopping, finishing, steerable, updates, metrics }) {
-  return { conversationId, requestId, text, status, interaction, stopping, finishing, steerable, updates, metrics };
+function runSnapshot({ conversationId, requestId, text, status, interaction, stopping, finishing, steerable, updates, metrics, trace }) {
+  return { conversationId, requestId, text, status, interaction, stopping, finishing, steerable, updates, metrics, trace };
 }
 const encrypted=()=>safeStorage.isEncryptionAvailable()&&(process.platform!=='linux'||safeStorage.getSelectedStorageBackend()!=='basic_text');
 function seal(value){
@@ -988,9 +989,19 @@ async function runConversation(sender, { conversationId, text, attachmentId, att
   history.push(currentMedia?.length ? visualContent(p, input, currentMedia)[0] : { role: 'user', content: input });
   c.pendingRun = beginCheckpoint(c.messages.length, continuation);
   run.metrics = c.pendingRun.metrics = emptyMetrics();
+  run.trace = c.pendingRun.trace = Trace.createTrace(continuation?.checkpoint.trace);
+  const publishTrace = () => emit({type:'trace', trace:run.trace});
   const priorPartial = c.pendingRun.partial;
   run.updates = c.pendingRun.updates;
-  const steering = SteeringUpdates.track(run.updates, () => persist(c),
+  const receipts = new Map(run.updates.map(row => [row, row.delivery || 'queued']));
+  const steering = SteeringUpdates.track(run.updates, () => {
+    for (const row of run.updates) {
+      const state = row.delivery || 'queued';
+      if (receipts.get(row) !== state) { Trace.steering(run.trace, state); receipts.set(row, state); }
+    }
+    persist(c);
+    publishTrace();
+  },
     () => emit({ type: 'updates', updates: run.updates }));
   run.addUpdate = (text, immediate) => steering.enqueue({ id: randomUUID(), text, immediate, sent: false });
   c.messages.push(record);
@@ -1009,6 +1020,7 @@ async function runConversation(sender, { conversationId, text, attachmentId, att
       if (preview) mainUsagePreview = event;
       else {
         if (!worker && ['step', 'context', 'usage'].includes(event.kind)) mainUsagePreview = null;
+        Trace.metric(run.trace, event, worker);
         applyMetric(c.pendingRun.metrics, event, worker);
       }
       run.metrics = mainUsagePreview ? { ...c.pendingRun.metrics } : c.pendingRun.metrics;
@@ -1016,6 +1028,7 @@ async function runConversation(sender, { conversationId, text, attachmentId, att
       // Attempt and first-text events arrive immediately alongside step/text
       // checkpoints. Persist settled totals; avoid extra full-store writes per delta.
       if (!preview && event.kind !== 'first-body' && event.kind !== 'settled') persist(c);
+      if (event.kind === 'attempt' || event.kind === 'first-body') publishTrace();
       emit({ type: 'metrics', metrics: run.metrics });
     }
     function onEvent(event) {
@@ -1025,7 +1038,11 @@ async function runConversation(sender, { conversationId, text, attachmentId, att
         c.pendingRun.partial = (priorPartial ? priorPartial + '\n\n' + partial : partial).slice(-MAX_PARTIAL);
       }
       if (event.type === 'status') run.status = event.text;
-      if (event.type === 'tool') recordTool(c.pendingRun, event);
+      if (event.type === 'tool') {
+        recordTool(c.pendingRun, event);
+        Trace.tool(run.trace, event);
+        if (event.phase !== 'progress') publishTrace();
+      }
       if (event.type === 'tool' || (event.type === 'text' && Date.now() - lastCheckpoint >= 1500)) {
         persist(c);
         lastCheckpoint = Date.now();
@@ -1043,7 +1060,9 @@ async function runConversation(sender, { conversationId, text, attachmentId, att
         if (saved.canceled) return { canceled: true, saved: false };
         const artifacts = c.pendingRun.artifacts ||= [];
         if (!artifacts.some(file => file.path === saved.path)) artifacts.push({ path: saved.path, name: path.basename(saved.path) });
+        Trace.delivery(run.trace, artifacts.findIndex(file => file.path === saved.path), saved);
         persist(c);
+        publishTrace();
         return { saved: true, filename: path.basename(saved.path), bytesWritten: saved.bytesWritten, verification: saved.verification };
       } });
     }
@@ -1059,7 +1078,17 @@ async function runConversation(sender, { conversationId, text, attachmentId, att
     }
     if (c.agent) {
       const { createTools } = require('./tools');
-      const ask = prompt => waitForUser(run, prompt, emit);
+      const ask = async prompt => {
+        signal.throwIfAborted();
+        Trace.interaction(run.trace, prompt.kind);
+        persist(c);
+        publishTrace();
+        const answer = await waitForUser(run, prompt, emit);
+        Trace.interaction(run.trace, prompt.kind, prompt.kind === 'approval' ? answer : true);
+        persist(c);
+        publishTrace();
+        return answer;
+      };
       const permission = ({ title, detail, review }) => {
         if (signal.aborted) return false;
         const fullDetail = String(detail || '');
@@ -1136,12 +1165,13 @@ async function runConversation(sender, { conversationId, text, attachmentId, att
       setInterrupt: interrupt => { run.interruptInference = interrupt; } });
     signal.throwIfAborted();
     const { pendingRun, ...completed } = c;
-    const message = { role: 'assistant', content: answer, metrics: pendingRun.metrics, ...(planning && { planOnly: true }), artifacts: pendingRun.artifacts, runTools: pendingRun.tools, clarifications: pendingRun.clarifications, updates: pendingRun.updates };
+    Trace.finish(pendingRun.trace, 'replied');
+    const message = { trace: pendingRun.trace, role: 'assistant', content: answer, metrics: pendingRun.metrics, ...(planning && { planOnly: true }), artifacts: pendingRun.artifacts, runTools: pendingRun.tools, clarifications: pendingRun.clarifications, updates: pendingRun.updates };
     saved = persist({ ...completed, messages: [...c.messages, message] });
     return { text: answer, conversation: saved };
   } catch (error) {
     failure = controller.signal.aborted ? '任务已停止' : signal.aborted ? '任务已超时' : error.message;
-    saved = persist(failRun(c, failure, partial));
+    saved = persist(failRun(c, failure, partial, controller.signal.aborted ? 'stopped' : signal.aborted ? 'timeout' : 'failed'));
     throw Error(failure);
   } finally {
     run.finishing = true;

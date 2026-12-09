@@ -1030,3 +1030,11 @@ body:has(#generationStudio:not([hidden])) > :is(.main, #sidebar, #toggleSidebar)
 .creation-telemetry summary { width: fit-content; padding-block: 6px; color: var(--muted); cursor: pointer; font-size: 12px; }
 .creation-telemetry summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 .creation-size-issue:not([hidden]) { display: block; padding: 0 8px 6px; font-size: 12px; line-height: 1.5; color: var(--text); }
+
+.run-trace { margin-block: 6px; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.run-trace > summary { cursor: pointer; width: fit-content; padding-block: 4px; }
+.run-trace > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.run-trace p { margin: 3px 0; overflow-wrap: anywhere; }
+.run-trace ol { margin: 5px 0; padding: 0; list-style: none; max-height: 16rem; overflow-y: auto; }
+.run-trace li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; overflow-wrap: anywhere; color: var(--text); }
+.run-trace time { color: var(--muted); font-variant-numeric: tabular-nums; }

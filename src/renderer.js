@@ -243,6 +243,7 @@ function appendMessage(turn, index) {
     note.append(prompt, response);
     article.append(note);
   }
+  if (role === 'assistant' && !turn.streaming) renderRunTrace(article, turn.trace || turn.recovery?.trace, turn.artifacts);
   if (!turn.streaming) renderUpdates(article, turn.updates || turn.recovery?.updates, false);
   if (turn.attachment) {
     const note = document.createElement('p'); note.className = 'muted message-content';
@@ -1151,6 +1152,7 @@ function renderCurrent({ preserveScroll = true } = {}) {
   if (run && !run.starting && current?.pendingRun) {
     streamContent = appendMessage({ role: 'assistant', content: run.text, streaming: true });
     updateStream(run);
+    renderRunTrace(streamContent.parentElement, run.trace);
     renderUpdates(streamContent.parentElement, run.updates);
   }
   if (current) {
@@ -1746,6 +1748,11 @@ function handleRunEvent(event) {
       if (event.conversation?.revision) refreshReplyVersions();
       renderHistory();
     }
+    return;
+  }
+  if (type === 'trace') {
+    run.trace = event.trace;
+    if (visible) renderRunTrace(streamContent?.parentElement, run.trace);
     return;
   }
   if (type === 'metrics') {

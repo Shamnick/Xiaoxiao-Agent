@@ -7,7 +7,7 @@ Xiaoxiao 保留 Node.js 自研执行循环。模型可以根据结果调整计�
 | [Claude Code：模型与工具的执行循环](https://code.claude.com/docs/en/how-claude-code-works) | 已有：模型选工具，宿主校验参数、审批写入、记录结果。文件写回核对证明内容匹配，不代表通过了项目测试。 |
 | [Google Gemini CLI：循环检测](https://github.com/google-gemini/gemini-cli/blob/main/packages/core/src/services/loopDetectionService.ts) | 0.6.23 新增：连续两次单项工具调用失败，第三次仍是同名同参时不再执行。忽略服务商调用 ID 和对象键顺序，保留数组顺序。正常成功、不同操作或新的用户要求不沿用之前的连续失败计数。并行读取组仍由总步数限制保护。这是本项目自己的规则。 |
 | [Google ADK：显式工作流](https://google.github.io/adk-docs/agents/workflow-agents/) / [LangGraph：持久化执行](https://docs.langchain.com/oss/javascript/langgraph/durable-execution) | 0.6.23 把图片、视频的提交、查询、取消分成不同执行路径。断线后不重放整个生成步骤；恢复使用原任务回执，不从聊天文本猜测服务端状态。 |
-| [OpenAI Agents SDK：Tracing](https://openai.github.io/openai-agents-python/tracing/) | 已有本机工具记录、模型用量和媒体运行指标。下一步是给用户可发起的跨模态任务一个统一运行编号，串起审批、模型调用和交付物。尚未实现统一追踪，不上传会话遥测。 |
+| [OpenAI Agents SDK：Tracing](https://openai.github.io/openai-agents-python/tracing/) | 已有本机工具记录、模型用量和媒体运行指标。下一步是给用户可发起的跨模态任务一个统一运行编号，串起审批、模型调用和交付物。0.6.24 先为文本及任务对话实现了本机运行记录（见下）；独立工作室尚未与对话关联，不上传时间线遥测。 |
 
 这些是公开资料中的设计模式，不是对 ChatGPT、Claude 或其他产品私有后端的判断。
 
@@ -23,3 +23,9 @@ Xiaoxiao 保留 Node.js 自研执行循环。模型可以根据结果调整计�
 - `npm test`：覆盖同参连续失败、正常调用、用户插话、服务明确拒绝、提交不明、终止状态、连接范围以及签名查询地址不落入回执。
 - `node scripts/image-recovery-smoke.cjs`：临时目录、本地模拟 HTTP 服务和真实 Electron 进程；拿到回执后强制终止应用，重启、阻止改过模型的查询，然后取回并核对 PNG 原始字节。另验证丢失提交响应时取消重新提交。视频对应 `node scripts/video-recovery-smoke.cjs`。
 - 没有全局“恰好一次”保证；服务商可能不提供任务号或永久保存结果。此版本没有新增语音重启续查、跨设备恢复或自动串联图像、视频和语音的工作流。
+
+## 查看某次对话的运行记录
+
+在助手回复下方展开「运行记录」（也可用 Tab 和 Enter）。本机按事件发生顺序展示请求尝试、首段正文、工具、审批、插话回执及本轮写入的交付文件。编号标识一次执行，不是用户或模型 ID。字节核对不等于业务内容正确；“已回复”不等于所有工具都成功。
+
+记录随本机会话保存，不记录请求正文或工具参数；界面用既有文件记录显示文件名。每次最多保留起点和最近 95 条事件，截断会标明。强退可能丢失最后一次检查点之后的事件；重启只标记中断，不猜测结束时间。继续任务会新建记录并引用上次编号，不把找回的文件计作本轮新生成。旧版本会话没有运行记录。
