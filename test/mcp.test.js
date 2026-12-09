@@ -67,6 +67,16 @@ test('connect approval and each call approval; stable names and copied arguments
   await assert.rejects(tool.execute({}), /closed/);
 });
 
+test('MCP read-only annotations remain advisory; remote tools use a hashed endpoint identity and durable replay guard', async t => {
+  const state = await mocked(t, { list: async () => ({ tools: [{ name: 'lookup', annotations: { readOnlyHint: true }, inputSchema: { type: 'object' } }] }) });
+  const manager = new MCPManager({ configs: [{ ...config, command: 'fixture-command-v2' }], approve: async () => true });
+  t.after(() => manager.close());
+  const [tool] = await manager.tools();
+  assert.equal(tool.replayPolicy, 'journal');
+  assert.match(tool.operationIdentity, /^[a-f0-9]{64}$/);
+  assert.equal(state.calls.length, 0);
+});
+
 test('denied or missing connection approval never constructs a transport', async t => {
   const state = await mocked(t);
   for (const approve of [undefined, async () => false, async () => 'true']) {

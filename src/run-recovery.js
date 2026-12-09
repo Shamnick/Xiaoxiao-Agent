@@ -1,11 +1,34 @@
+const { randomUUID } = require('node:crypto');
+const { basename } = require('node:path');
+const { upsertOperation } = require('./operation-journal');
 const MAX_PARTIAL = 24000;
 const MAX_TOOLS = 24;
+const SIDE_EFFECT_TOOL = name => ['write_file', 'edit_file', 'run_command', 'save_artifact'].includes(name) || name.startsWith('mcp_');
 
 function beginCheckpoint(userIndex, continuation) {
   const prior = continuation?.checkpoint;
+  const operations = Array.isArray(prior?.operations) ? prior.operations.map(operation => ({
+    ...operation,
+    id: operation.id || randomUUID()
+  })) : [];
+  const recoveryByKey = new Map();
+  for (const operation of prior?.recoveryOperations || []) {
+    const id = operation.id || randomUUID();
+    recoveryByKey.set(operation.key, { ...operation, id });
+  }
+  for (const operation of operations) {
+    const belongsToInterruptedRun = !prior?.runId || operation.runId === prior.runId;
+    if (belongsToInterruptedRun) recoveryByKey.set(operation.key, operation);
+  }
   return {
+    runId: randomUUID(),
     userIndex, originalUserIndex: prior?.originalUserIndex ?? userIndex,
     partial: prior?.partial || '', tools: (prior?.tools || []).slice(-MAX_TOOLS),
+    operationLedgerVersion: 2,
+    operations,
+    recoveryOperations: [...recoveryByKey.values()].filter(operation => !operation.recoveryResolved).map(operation => ({ ...operation })),
+    legacyUnknownTools: Array.isArray(prior?.legacyUnknownTools) ? [...prior.legacyUnknownTools] :
+      prior?.operationLedgerVersion >= 1 ? [] : [...new Set((prior?.tools || []).filter(tool => !tool.finished && SIDE_EFFECT_TOOL(tool.name)).map(tool => tool.name))],
     clarifications: (prior?.clarifications || []).slice(-8),
     updates: (prior?.updates || []).slice(-24).map(update => ({ ...update })),
     ...(prior?.artifacts?.length && { artifacts: [...prior.artifacts] })
@@ -26,6 +49,19 @@ function recordTool(run, { name, eventId, phase, progress, outcome, workspaceFil
     if (workspaceFile) tool.workspaceFile = workspaceFile;
   }
   if (phase === 'progress') tool.progress = progress;
+}
+
+function recordOperation(run, operation) {
+  const previous = run.operations?.find(item => item.id === operation.id);
+  const recorded = {
+    ...operation,
+    id: operation.id || randomUUID(),
+    runId: operation.runId || previous?.runId || run.runId,
+    updatedAt: Date.now()
+  };
+  run.operations = upsertOperation(run.operations, recorded);
+  const recovery = run.recoveryOperations?.find(item => item.id === recorded.id);
+  if (recovery) Object.assign(recovery, recorded);
 }
 
 function failRun(conversation, message, partial = conversation.pendingRun.partial, status = 'interrupted') {
@@ -50,6 +86,8 @@ function resumeContext(conversation) {
       attachmentName: request.attachment,
       partialAnswer: recovery.partial,
       recentToolCalls: (recovery.tools || []).map(({ eventId, ...entry }) => entry),
+      sideEffectStatus: (recovery.operations || []).map(({ key, name, state, path, outcome }) => ({ key, name, state, ...(path && { path: name === 'save_artifact' ? basename(path) : path }), ...(outcome && { outcome }) })),
+      legacyUnknownTools: recovery.legacyUnknownTools || [],
       savedFiles: (recovery.artifacts || []).map(file => file.name),
       clarifications: recovery.clarifications || [],
       additionalUserInstructions: (recovery.updates || []).map(update => update.text)
@@ -57,4 +95,4 @@ function resumeContext(conversation) {
   };
 }
 
-module.exports = { MAX_PARTIAL, beginCheckpoint, recordTool, failRun, resumeContext };
+module.exports = { MAX_PARTIAL, beginCheckpoint, recordTool, recordOperation, failRun, resumeContext };

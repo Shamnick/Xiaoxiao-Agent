@@ -1,5 +1,6 @@
 'use strict';
 const { createHash } = require('node:crypto');
+const { digest, stable } = require('./operation-journal');
 const TIMEOUT = 30000;
 const MAX_TOOLS = 128;
 const MAX_BYTES = 1024 * 1024;
@@ -75,7 +76,9 @@ class MCPManager {
   }
   async _consent(title, detail) {
     if (detail.length > 13000) throw new Error('MCP approval detail exceeds full-preview limit');
-    if (typeof this.approve !== 'function' || await this._bounded(() => this.approve({ title, detail }), 0) !== true) throw new Error('MCP approval denied');
+    if (typeof this.approve !== 'function' || await this._bounded(() => this.approve({ title, detail }), 0) !== true) {
+      throw Object.assign(new Error('MCP approval denied'), { code: 'APPROVAL_DENIED' });
+    }
     this._check();
   }
   async _dispose(connection) {
@@ -146,6 +149,10 @@ class MCPManager {
             const hash = createHash('sha256').update(JSON.stringify([config.id, remoteName])).digest('hex').slice(0, 48);
             tools.push({
               name: 'mcp_' + hash,
+              operationIdentity: digest(JSON.stringify(stable({ transport: config.transport, url: config.url || '', command: config.command || '', args: config.args || [], env: config.env || {}, headers: config.headers || {} }))),
+              // MCP annotations are advisory metadata from the server, not a
+              // security boundary. Journal every remote tool call conservatively.
+              replayPolicy: 'journal',
               description: ('MCP ' + label + ': ' + remoteName + '. ' + (typeof tool.description === 'string' ? tool.description : '')).slice(0, 4096),
               parameters,
               execute: async (args = {}) => {

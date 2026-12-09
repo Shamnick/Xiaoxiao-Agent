@@ -5,6 +5,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { createTools } = require('../src/tools');
+const { upsertOperation } = require('../src/operation-journal');
 async function setup(t, options = {}) {
   const base = await fs.mkdtemp(path.join(os.tmpdir(), 'workspace-tools-'));
   t.after(() => fs.rm(base, { recursive: true, force: true }));
@@ -136,4 +137,67 @@ test('ranges reassemble UTF-8 source exactly with no missing characters or split
   assert.equal(text, original);
   await assert.rejects(tools.read_file.execute({ path: 'utf8.txt', offset_bytes: 1 }), /UTF-8/);
   await assert.rejects(tools.read_file.execute({ path: 'utf8.txt', offset_bytes: -1 }), /range/);
+});
+
+test('write_file recovers a committed write when its final receipt was not persisted', async t => {
+  const { workspace } = await setup(t, { approve: async () => true });
+  const operations = [];
+  let failCommitReceipt = true, approvals = 0;
+  const makeTools = (recoveryOperations = []) => createTools({ workspace, approve: async () => { approvals++; return true; }, recoveryOperations,
+    async onOperation(operation) {
+      if (operation.state === 'committed' && failCommitReceipt) { failCommitReceipt = false; throw Error('simulated receipt persistence failure'); }
+      upsertOperation(operations, operation);
+    }
+  });
+  const first = Object.fromEntries((await makeTools()).map(tool => [tool.name, tool]));
+  await assert.rejects(first.write_file.execute({ path: 'result.md', content: '# saved' }), /receipt persistence failure/);
+  assert.equal(operations[0].state, 'prepared');
+  const file = path.join(workspace, 'result.md');
+  const before = await fs.stat(file, { bigint: true });
+  const recovered = Object.fromEntries((await makeTools(operations.map(operation => ({ ...operation })))).map(tool => [tool.name, tool]));
+  const result = await recovered.write_file.execute({ path: 'result.md', content: '# saved' });
+  const after = await fs.stat(file, { bigint: true });
+  assert.equal(result.recovered, true);
+  assert.equal(result.verification, 'matched');
+  assert.equal(operations[0].state, 'committed');
+  assert.equal(await fs.readFile(file, 'utf8'), '# saved');
+  assert.equal(after.ino, before.ino);
+  assert.equal(after.mtimeNs, before.mtimeNs);
+  assert.equal(approvals, 1);
+});
+
+test('edit_file recovery does not replay old_text and preserves user edits when state is ambiguous', async t => {
+  const { workspace } = await setup(t, { approve: async () => true });
+  const file = path.join(workspace, 'note.md');
+  await fs.writeFile(file, 'old title\nbody\n');
+  const operations = [];
+  let breakCommit = true;
+  const makeTools = (recoveryOperations = []) => createTools({ workspace, approve: async () => true, recoveryOperations,
+    async onOperation(operation) {
+      if (operation.state === 'committed' && breakCommit) { breakCommit = false; throw Error('simulated crash window'); }
+      upsertOperation(operations, operation);
+    }
+  });
+  const edits = [{ old_text: 'old title', new_text: 'new title' }];
+  await assert.rejects(Object.fromEntries((await makeTools()).map(tool => [tool.name, tool])).edit_file.execute({ path: 'note.md', edits }), /crash window/);
+  const committed = await fs.stat(file, { bigint: true });
+  const resumed = Object.fromEntries((await makeTools(operations.map(operation => ({ ...operation })))).map(tool => [tool.name, tool]));
+  assert.equal((await resumed.edit_file.execute({ path: 'note.md', edits })).recovered, true);
+  const checked = await fs.stat(file, { bigint: true });
+  assert.equal(checked.ino, committed.ino);
+  assert.equal(checked.mtimeNs, committed.mtimeNs);
+
+  const uncertainOps = [];
+  const changedTools = Object.fromEntries((await createTools({ workspace, approve: async () => true, operations: uncertainOps,
+    onOperation(operation) { upsertOperation(uncertainOps, operation); }
+  })).map(tool => [tool.name, tool]));
+  await changedTools.write_file.execute({ path: 'uncertain.txt', content: 'agent version' });
+  const uncertain = uncertainOps[0];
+  uncertain.state = 'prepared';
+  const changed = Object.fromEntries((await createTools({ workspace, approve: async () => assert.fail('must not request approval'), recoveryOperations: uncertainOps.map(operation => ({ ...operation })),
+    onOperation(operation) { upsertOperation(uncertainOps, operation); }
+  })).map(tool => [tool.name, tool]));
+  await fs.writeFile(path.join(workspace, 'uncertain.txt'), 'user version');
+  await assert.rejects(changed.write_file.execute({ path: 'uncertain.txt', content: 'agent version' }), error => error.code === 'WORKSPACE_OPERATION_UNKNOWN');
+  assert.equal(await fs.readFile(path.join(workspace, 'uncertain.txt'), 'utf8'), 'user version');
 });

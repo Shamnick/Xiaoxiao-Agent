@@ -9,6 +9,16 @@ Xiaoxiao 保留 Node.js 自研执行循环。模型可以根据结果调整计�
 | [Google ADK：显式工作流](https://google.github.io/adk-docs/agents/workflow-agents/) / [LangGraph：持久化执行](https://docs.langchain.com/oss/javascript/langgraph/durable-execution) | 0.6.23 把图片、视频的提交、查询、取消分成不同执行路径。断线后不重放整个生成步骤；恢复使用原任务回执，不从聊天文本猜测服务端状态。 |
 | [OpenAI Agents SDK：Tracing](https://openai.github.io/openai-agents-python/tracing/) | 已有本机工具记录、模型用量和媒体运行指标。下一步是给用户可发起的跨模态任务一个统一运行编号，串起审批、模型调用和交付物。0.6.24 先为文本及任务对话实现了本机运行记录（见下）；独立工作室尚未与对话关联，不上传时间线遥测。 |
 
+## 0.6.25：操作账本与恢复策略
+
+副作用工具分两条宿主路径，而不是宣称全局“恰好一次”：
+
+- **可核验的本机文件提交：** `write_file`、`edit_file` 和 `save_artifact` 在审批/选定保存位置之后、磁盘更改之前持久化目标和前后状态摘要。恢复时先读取当前文件：内容与目标一致就只回执、不重复写；状态与目标及原内容都不匹配则标记结果未知并保留用户版本。
+- **不可核验的外部副作用：** `run_command`、MCP 在获准/提交前保存同参操作键和“已开始”状态。若重启后没有终态回执，不自动重提。明确返回后保存终态；服务返回的错误也不是成功证据。MCP 的 `readOnlyHint` 是远端元数据，因此不会被当作安全保证。
+- **兼容旧检查点：** 没有新账本但留下未完成命令、MCP 或文件导出记录时，续跑保守提示结果未知，不重复触发。只读读取不写入账本。任务账本只保留本地摘要、状态与必要路径，不保存文件正文或密钥。
+
+故障注入位于 `test/recovery-persistence.test.js`、`test/tools.test.js`、`test/artifacts.test.js` 和 `test/agent-runtime.test.js`；检查点变化位于 `test/mcp.test.js`。恢复回归使用独立 Node 进程，在真实 JSON 检查点落盘之后强退，再从新 Store 启动续跑。测试验证本地恢复逻辑，不等价于对任意外部服务的原子提交保证。
+
 这些是公开资料中的设计模式，不是对 ChatGPT、Claude 或其他产品私有后端的判断。
 
 ## 生图中断后怎么继续

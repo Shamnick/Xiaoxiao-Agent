@@ -2,8 +2,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { runAgent } = require('../src/providers');
-const { beginCheckpoint, recordTool, failRun, resumeContext } = require('../src/run-recovery');
+const { beginCheckpoint, recordTool, recordOperation, failRun, resumeContext } = require('../src/run-recovery');
 const { AgentContext } = require('../src/agent-context');
+const { operationKey, upsertOperation } = require('../src/operation-journal');
 
 const p = { kind: 'openai-compatible', model: 'fixture', baseUrl: 'http://localhost' };
 const goal = { role: 'user', content: '创建蓝色的网页' };
@@ -122,6 +123,7 @@ test('long active task keeps its goal, steering, balanced batches and successful
 
 test('repeated resume keeps original request, reviewed operation, old and new steering and delivered file', () => {
   const run = beginCheckpoint(0);
+  run.operations.push({ key: 'op-1', name: 'write_file', state: 'prepared', path: 'report.md' });
   run.partial = '已经保存';
   run.updates.push({ text: '蓝色', sent: false });
   run.artifacts = [{ name: '成品.html', path: '/private/成品.html' }];
@@ -129,6 +131,7 @@ test('repeated resume keeps original request, reviewed operation, old and new st
   recordTool(run, { name: 'save_artifact', phase: 'end' });
   let chat = failRun({ messages: [goal], pendingRun: run }, '断线');
   chat.pendingRun = beginCheckpoint(2, resumeContext(chat));
+  assert.deepEqual(chat.pendingRun.operations.map(({ id, ...operation }) => operation), [{ key: 'op-1', name: 'write_file', state: 'prepared', path: 'report.md' }]);
   chat.messages.push({ role: 'user', content: '继续' });
   chat.pendingRun.updates.push({ text: '保留文件', sent: true });
   recordTool(chat.pendingRun, { name: 'write_file', phase: 'start' });
@@ -142,6 +145,98 @@ test('repeated resume keeps original request, reviewed operation, old and new st
   assert.deepEqual(context.additionalUserInstructions, ['蓝色', '保留文件']);
   assert.deepEqual(context.recentToolCalls.map(x => x.finished), [true, false]);
   assert.deepEqual(chat.messages.at(-1).artifacts, run.artifacts);
+});
+
+test('fresh same-argument commands may run again and interrupted operations stay unknown without replay', async () => {
+  let sideEffects = 0, requests = 0;
+  const operations = [];
+  const journal = { operations, async record(operation) { upsertOperation(operations, operation); } };
+  const guarded = { ...tool(async () => ({ accepted: ++sideEffects })), name: 'run_command', replayPolicy: 'journal' };
+  const answer = await runAgent(p, [goal], {
+    maxSteps: 4, tools: [guarded], operationJournal: journal,
+    request: async () => {
+      requests++;
+      if (requests <= 2) return json({ tool_calls: [call('same-' + requests, 'run_command')] }, 'tool_calls');
+      return json({ content: 'done' });
+    }
+  });
+  assert.equal(answer, 'done');
+  assert.equal(sideEffects, 2);
+  assert.equal(operations.length, 2);
+  assert.notEqual(operations[0].id, operations[1].id);
+  assert.equal(operations[0].state, 'completed');
+
+  const interruptedOps = [{ key: operationKey('run_command', {}), name: 'run_command', state: 'started' }];
+  const resumedJournal = { recoveryOperations: interruptedOps, async record(operation) { upsertOperation(interruptedOps, operation); } };
+  let resumedEffects = 0;
+  requests = 0;
+  await runAgent(p, [goal], {
+    maxSteps: 2,
+    tools: [{ ...guarded, async execute() { resumedEffects++; } }],
+    operationJournal: resumedJournal,
+    request: async () => ++requests === 1 ? json({ tool_calls: [call('retry', 'run_command')] }, 'tool_calls') : json({ content: 'unknown handled' })
+  });
+  assert.equal(resumedEffects, 0);
+  assert.equal(interruptedOps[0].state, 'unknown');
+});
+
+test('a completed recovery is consumed and a later fresh command receives its own operation', async () => {
+  const prior = beginCheckpoint(0);
+  recordOperation(prior, { id: 'old-command', key: operationKey('run_command', {}), name: 'run_command', state: 'completed' });
+  const resumed = beginCheckpoint(2, { checkpoint: prior });
+  let effects = 0, requests = 0;
+  await runAgent(p, [goal], {
+    maxSteps: 3,
+    tools: [{ ...tool(async () => ({ code: 0, count: ++effects })), name: 'run_command', replayPolicy: 'journal' }],
+    operationJournal: { recoveryOperations: resumed.recoveryOperations, record: operation => recordOperation(resumed, operation) },
+    request: async () => ++requests <= 2 ? json({ tool_calls: [call('run-' + requests, 'run_command')] }, 'tool_calls') : json({ content: 'done' })
+  });
+  assert.equal(effects, 1);
+  assert.equal(resumed.operations.length, 2);
+  assert.equal(resumed.operations[0].recoveryResolved, true);
+  const nextResume = beginCheckpoint(4, { checkpoint: resumed });
+  assert.equal(nextResume.recoveryOperations.length, 1);
+  assert.equal(nextResume.recoveryOperations[0].id, resumed.operations[1].id);
+});
+
+test('the latest operation for equal arguments takes precedence over an older completion', () => {
+  const run = beginCheckpoint(0);
+  const key = operationKey('run_command', {});
+  recordOperation(run, { id: 'first', key, name: 'run_command', state: 'completed' });
+  recordOperation(run, { id: 'second', key, name: 'run_command', state: 'started' });
+  const resumed = beginCheckpoint(2, { checkpoint: run });
+  assert.equal(resumed.recoveryOperations.length, 1);
+  assert.equal(resumed.recoveryOperations[0].id, 'second');
+  const resumedAgain = beginCheckpoint(4, { checkpoint: resumed });
+  assert.deepEqual(resumedAgain.recoveryOperations, resumed.recoveryOperations);
+});
+
+test('unknown command results also prevent immediate same-run resubmission', async () => {
+  let effects = 0, requests = 0;
+  const operations = [];
+  await runAgent(p, [goal], {
+    maxSteps: 3,
+    tools: [{ ...tool(async () => { effects++; throw Error('response lost'); }), name: 'run_command', replayPolicy: 'journal' }],
+    operationJournal: { record: operation => upsertOperation(operations, operation) },
+    request: async () => ++requests <= 2 ? json({ tool_calls: [call('retry-' + requests, 'run_command')] }, 'tool_calls') : json({ content: 'unknown' })
+  });
+  assert.equal(effects, 1);
+  assert.equal(operations.length, 1);
+  assert.equal(operations[0].state, 'unknown');
+});
+
+test('legacy checkpoints without an operation ledger conservatively block unfinished side effects', async () => {
+  const resumed = beginCheckpoint(2, { checkpoint: { tools: [{ name: 'run_command', finished: false }] } });
+  assert.deepEqual(resumed.legacyUnknownTools, ['run_command']);
+  assert.deepEqual(beginCheckpoint(4, { checkpoint: resumed }).legacyUnknownTools, ['run_command']);
+  let effects = 0, requests = 0;
+  await runAgent(p, [goal], {
+    maxSteps: 2,
+    tools: [{ ...tool(async () => { effects++; }), name: 'run_command', replayPolicy: 'journal' }],
+    operationJournal: { operations: resumed.operations, legacyUnknownTools: resumed.legacyUnknownTools, record() { assert.fail('must not start'); } },
+    request: async () => ++requests === 1 ? json({ tool_calls: [call('old', 'run_command')] }, 'tool_calls') : json({ content: 'blocked' })
+  });
+  assert.equal(effects, 0);
 });
 
 test('steering a completed text turn preserves its provider reasoning during the active tool session', async () => {
@@ -178,4 +273,32 @@ test('successful calls and fresh user steering do not trip the repeat failure gu
   });
   assert.equal(answer, 'ok');
   assert.equal(attempts, 5);
+});
+
+for (const [name, value, expected] of [
+  ['run_command', { code: 9, signal: null }, 'command_failed'],
+  ['mcp_fixture', { isError: true, content: [] }, 'remote_failed']
+]) test(name + ' preserves the failed result for the model and timeline across restart', async () => {
+  let effects = 0;
+  const actual = { ...tool(async () => { effects++; return value; }), name, replayPolicy: 'journal' };
+  const first = beginCheckpoint(0);
+  async function drive(run) {
+    let requests = 0;
+    const events = [];
+    await runAgent({ ...p, kind: 'anthropic', key: 'fixture', stream: false }, [goal], {
+      tools: [actual], operationJournal: { recoveryOperations: run.recoveryOperations, record: op => recordOperation(run, op) },
+      onEvent: e => events.push(e),
+      request: async (_, opts) => {
+        if (++requests === 1) return Response.json({ content: [{ type: 'tool_use', id: 'op', name, input: {} }], stop_reason: 'tool_use' });
+        const result = JSON.parse(opts.body).messages.at(-1).content[0];
+        assert.equal(result.is_error, true);
+        return Response.json({ content: [{ type: 'text', text: 'failed' }], stop_reason: 'end_turn' });
+      }
+    });
+    assert.equal(events.find(e => e.phase === 'end').outcome, expected);
+    assert.equal(run.operations[0].outcome, expected);
+  }
+  await drive(first);
+  await drive(beginCheckpoint(2, { checkpoint: first }));
+  assert.equal(effects, 1);
 });

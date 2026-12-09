@@ -4,6 +4,7 @@ const path = require('node:path');
 const os = require('node:os');
 const fs = require('node:fs/promises');
 const { createArtifactTool } = require('../src/artifacts');
+const { upsertOperation } = require('../src/operation-journal');
 const { runAgent } = require('../src/providers');
 const { replyFiles } = require('../src/reply-files');
 
@@ -20,6 +21,37 @@ test('cancel or stop during save leaves an existing file untouched', async t => 
   await assert.rejects(aborted.execute(input), {name:'AbortError'});
   assert.equal(await fs.readFile(file,'utf8'),'original');
   assert.deepEqual(await fs.readdir(dir),['页.html']);
+});
+
+test('standalone delivery recovers a file written before its receipt and will not overwrite a later user edit', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'xx-export-recovery-'));
+  t.after(() => fs.rm(dir, { force: true, recursive: true }));
+  const target = path.join(dir, 'report.html');
+  const operations = [];
+  const input = { filename: 'report.html', content: '<h1>Ready</h1>' };
+  let failReceipt = true, choices = 0;
+  const create = (choosePath, onOperation, recoveryOperations = []) => createArtifactTool({ recoveryOperations, choosePath, onOperation });
+  const first = create(async () => { choices++; return target; }, operation => {
+    if (operation.state === 'committed' && failReceipt) { failReceipt = false; throw Error('simulated crash after rename'); }
+    upsertOperation(operations, operation);
+  });
+  await assert.rejects(first.execute(input), /crash after rename/);
+  assert.equal(await fs.readFile(target, 'utf8'), input.content);
+  assert.equal(operations[0].state, 'prepared');
+  const before = await fs.stat(target, { bigint: true });
+  const recovered = create(async () => assert.fail('recovery must use the persisted destination'), operation => upsertOperation(operations, operation), operations.map(operation => ({ ...operation })));
+  assert.equal((await recovered.execute(input)).recovered, true);
+  const after = await fs.stat(target, { bigint: true });
+  assert.equal(after.ino, before.ino);
+  assert.equal(after.mtimeNs, before.mtimeNs);
+  assert.equal(choices, 1);
+
+  operations[0].state = 'prepared';
+  delete operations[0].recoveryResolved;
+  await fs.writeFile(target, 'user edit');
+  const uncertain = create(async () => assert.fail('must not ask for a new destination'), operation => upsertOperation(operations, operation), operations.map(operation => ({ ...operation })));
+  await assert.rejects(uncertain.execute(input), error => error.code === 'WORKSPACE_OPERATION_UNKNOWN');
+  assert.equal(await fs.readFile(target, 'utf8'), 'user edit');
 });
 
 test('only plain file names and matching text formats can be delivered', async () => {

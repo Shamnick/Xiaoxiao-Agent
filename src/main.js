@@ -1,7 +1,7 @@
 const {app,BrowserWindow,ipcMain,Menu,safeStorage,dialog,nativeTheme,clipboard}=require('electron');
 const path=require('node:path'),fs=require('node:fs'),{randomUUID,createHash}=require('node:crypto'),{pathToFileURL}=require('node:url');
 const { workspaceGuidance, withGuidance } = require('./workspace-guidance');
-const { MAX_PARTIAL, beginCheckpoint, recordTool, failRun, resumeContext } = require('./run-recovery');
+const { MAX_PARTIAL, beginCheckpoint, recordTool, recordOperation, failRun, resumeContext } = require('./run-recovery');
 const {Store}=require('./store');
 const SteeringUpdates = require('./steering-updates');
 const Trace = require('./run-trace');
@@ -424,8 +424,8 @@ function createConversation(arg = {}) {
   store.write('conversations',[c,...rows]);return c;
 }
 handle('conversations:create', (_, arg = {}) => createConversation({ title: arg.title, providerId: arg.providerId, projectId: arg.projectId }));
-function fileDelivery(sender, signal) {
-  return createArtifactTool({ signal, renderPdf: renderDraftPdf, async choosePath({ filename, format }) {
+function fileDelivery(sender, signal, { recoveryOperations = [], legacyUnknownTools = [], onOperation } = {}) {
+  return createArtifactTool({ signal, renderPdf: renderDraftPdf, recoveryOperations, legacyUnknownTools, onOperation, async choosePath({ filename, format }) {
     const result = await dialog.showSaveDialog(BrowserWindow.fromWebContents(sender), {
       title: '保存生成的文件', defaultPath: path.join(app.getPath('downloads'), filename), filters: [format]
     });
@@ -1054,7 +1054,11 @@ async function runConversation(sender, { conversationId, text, attachmentId, att
     const tools = [];
     const deliverFiles = sender && !readOnly;
     if (deliverFiles) {
-      const artifact = fileDelivery(sender, signal);
+      const artifact = fileDelivery(sender, signal, {
+        recoveryOperations: c.pendingRun.recoveryOperations,
+        legacyUnknownTools: c.pendingRun.legacyUnknownTools,
+        async onOperation(operation) { recordOperation(c.pendingRun, operation); persist(c); }
+      });
       tools.push({ ...artifact, async execute(args) {
         const saved = await artifact.execute(args);
         if (saved.canceled) return { canceled: true, saved: false };
@@ -1111,7 +1115,10 @@ async function runConversation(sender, { conversationId, text, attachmentId, att
         emit({ type: 'drafts', drafts });
       }}));
       if (!planning && (!scheduled || !activeProject)) tools.push(require('./web').webTool(signal));
-      tools.push(...await createTools({ workspace, approve: permission, signal, readOnly, onWrite(review) {
+      tools.push(...await createTools({ workspace, approve: permission, signal, readOnly,
+        recoveryOperations: c.pendingRun.recoveryOperations, legacyUnknownTools: c.pendingRun.legacyUnknownTools,
+        async onOperation(operation) { recordOperation(c.pendingRun, operation); persist(c); },
+        onWrite(review) {
         emit({ type: 'workspace-changes', ...recordWorkspaceChange(c, workspace, review) });
       } }));
       if (!readOnly) {
@@ -1162,6 +1169,11 @@ async function runConversation(sender, { conversationId, text, attachmentId, att
     ].filter(Boolean).join('\n');
     const answer = await runAgent(p, history, { tools, system, signal, maxSteps: options.maxSteps,
       takeUserUpdate: steering.take, request: steering.request, onEvent, onMetric,
+      operationJournal: {
+        recoveryOperations: c.pendingRun.recoveryOperations,
+        legacyUnknownTools: c.pendingRun.legacyUnknownTools,
+        async record(operation) { recordOperation(c.pendingRun, operation); persist(c); }
+      },
       setInterrupt: interrupt => { run.interruptInference = interrupt; } });
     signal.throwIfAborted();
     const { pendingRun, ...completed } = c;

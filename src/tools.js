@@ -7,11 +7,12 @@ const { inspect, workspaceDiff, applyReviewedWrite } = require('./workspace-revi
 const { searchWorkspace } = require('./workspace-search');
 const { relativeSegments } = require('./workspace-files');
 const { replaceUnique } = require('./workspace-editor');
-const { verifyWrittenText } = require('./write-verification');
+const { verifyWrittenText, verifyWrittenDigest } = require('./write-verification');
+const { operationKey, digest } = require('./operation-journal');
 const LIMIT = 64 * 1024;
 
 // Containment applies to file tools. Commands run with user privileges; cwd is not a sandbox.
-async function createTools({ workspace, approve, signal, mcp, onWrite, readOnly = false } = {}) {
+async function createTools({ workspace, approve, signal, mcp, onWrite, onOperation, recoveryOperations = [], legacyUnknownTools = [], readOnly = false } = {}) {
   if (workspace === undefined || workspace === null || workspace === '') {
     return mcp && !readOnly ? await mcp.tools() : [];
   }
@@ -40,13 +41,22 @@ async function createTools({ workspace, approve, signal, mcp, onWrite, readOnly 
   }
   const schema = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
   const string = { type: 'string' };
-  async function changeFile(value, nextContent, { fullPreview }) {
+  async function changeFile(value, nextContent, { fullPreview, toolName, args }) {
     if (typeof value !== 'string' || !value || value.includes('\0')) throw new Error('Invalid path');
     const candidate = contained(path.resolve(root, value));
     const parent = await resolve(path.dirname(candidate));
     const target = contained(path.join(parent, path.basename(candidate)));
     const relative = path.relative(root, target).split(path.sep).join('/');
     if (!relativeSegments(relative).length) throw new Error('Invalid file target');
+    const key = operationKey(toolName, { path: value, args });
+    if (legacyUnknownTools.includes(toolName)) {
+      throw Object.assign(new Error('结果未知：旧版运行记录无法确认此文件操作是否已经写入。为保留当前文件，未重复写入。请先检查文件，再用新的明确指令继续。'), { code: 'WORKSPACE_OPERATION_UNKNOWN', workspaceFile: relative });
+    }
+    const previous = recoveryOperations.find(operation => operation.key === key && !operation.recoveryResolved);
+    const operationId = previous?.id || require('node:crypto').randomUUID();
+    if (previous && previous.workspaceHash !== digest(root)) {
+      throw Object.assign(new Error('结果未知：恢复时选择的工作目录与原操作不同。文件未修改。请切回原工作目录检查结果。'), { code: 'WORKSPACE_OPERATION_UNKNOWN', workspaceFile: relative });
+    }
     async function verifyParent() {
       check();
       try {
@@ -54,22 +64,56 @@ async function createTools({ workspace, approve, signal, mcp, onWrite, readOnly 
       } catch (error) { check(); }
       throw Object.assign(new Error('工作目录已变更。请重新选择工作目录。'), { code: 'WORKSPACE_CHANGED' });
     }
-    let review, bytesWritten, verification;
+    let review, bytesWritten, verification, recovering = false;
     try {
       const before = await inspect(target, signal);
+      const beforeHash = before ? digest(before.buffer) : null;
+      if (previous) {
+        if (beforeHash === previous.afterHash && await verifyWrittenDigest(target, previous, verifyParent) === 'matched') {
+          const recovered = { ...previous, state: 'committed', recoveryResolved: true };
+          await onOperation?.(recovered);
+          Object.assign(previous, recovered);
+          return { path: relative, bytesWritten: 0, unchanged: true, recovered: true, verification: 'matched' };
+        }
+        if (previous.state === 'prepared' && beforeHash === previous.beforeHash) recovering = true;
+        else {
+          const uncertain = { ...previous, state: 'unknown', currentHash: beforeHash };
+          await onOperation?.(uncertain);
+          Object.assign(previous, uncertain);
+          throw Object.assign(new Error('结果未知：文件当前内容既不是原内容，也不是本次目标内容。为保留用户版本，未覆盖文件。请先检查并明确后续操作。'), { code: 'WORKSPACE_OPERATION_UNKNOWN' });
+        }
+      }
       const content = nextContent(before);
       bytesWritten = Buffer.byteLength(content);
       if (bytesWritten > LIMIT) throw new Error('Result exceeds 64 KiB');
+      const afterHash = digest(content);
+      if (recovering && afterHash !== previous.afterHash) {
+        const uncertain = { ...previous, state: 'unknown', currentHash: beforeHash };
+        await onOperation?.(uncertain);
+        Object.assign(previous, uncertain);
+        throw Object.assign(new Error('结果未知：恢复计算出的目标与已审批内容不一致。为保留文件，未继续写入。'), { code: 'WORKSPACE_OPERATION_UNKNOWN' });
+      }
       if (before && before.text === content) return { path: relative, bytesWritten: 0, unchanged: true };
       review = { ...workspaceDiff(relative, before?.text ?? null, content), workspace: root };
-      const title = fullPreview ? 'Write workspace file (' + bytesWritten + ' bytes, full preview)' : 'Edit workspace file';
-      const detail = 'Path: ' + relative + '\nUTF-8 bytes: ' + bytesWritten + (fullPreview ? '\nFull content:\n' + content : '');
-      if (detail.length > 13000) throw new Error('Write approval detail exceeds full-preview limit');
-      await consent(title, detail, review);
+      if (!recovering) {
+        const title = fullPreview ? 'Write workspace file (' + bytesWritten + ' bytes, full preview)' : 'Edit workspace file';
+        const detail = 'Path: ' + relative + '\nUTF-8 bytes: ' + bytesWritten + (fullPreview ? '\nFull content:\n' + content : '');
+        if (detail.length > 13000) throw new Error('Write approval detail exceeds full-preview limit');
+        await consent(title, detail, review);
+        await onOperation?.({ id: operationId, key, name: toolName, state: 'prepared', path: relative, workspaceHash: digest(root), beforeHash, afterHash, bytesWritten });
+      }
       await applyReviewedWrite({ target, content, before, verifyParent, signal });
       verification = await verifyWrittenText(target, content, verifyParent);
+      const recorded = {
+        id: operationId, key, name: toolName,
+        state: verification === 'matched' ? 'committed' : 'unknown',
+        path: relative, workspaceHash: digest(root), beforeHash, afterHash, bytesWritten,
+        ...(previous && verification === 'matched' && { recoveryResolved: true })
+      };
+      await onOperation?.(recorded);
+      if (previous) Object.assign(previous, recorded);
     } catch (error) {
-      if (error.code === 'WORKSPACE_CHANGED' || error.code === 'APPROVAL_DENIED') error.workspaceFile = relative;
+      if (error.code === 'WORKSPACE_CHANGED' || error.code === 'APPROVAL_DENIED' || error.code === 'WORKSPACE_OPERATION_UNKNOWN') error.workspaceFile ||= relative;
       throw error;
     }
     onWrite?.(review);
@@ -129,23 +173,23 @@ async function createTools({ workspace, approve, signal, mcp, onWrite, readOnly 
       }
     },
     {
-      name: 'write_file', description: 'Write UTF-8 text (up to 12 KiB) to an existing workspace directory after the user reviews the change. Prefer edit_file for targeted edits to existing code.',
+      name: 'write_file', replayPolicy: 'workspace', description: 'Write UTF-8 text (up to 12 KiB) to an existing workspace directory after the user reviews the change. Prefer edit_file for targeted edits to existing code.',
       parameters: schema({ path: string, content: string }, ['path', 'content']),
       async execute({ path: value, content } = {}) {
         if (typeof content !== 'string' || content.includes('\0')) throw new Error('Invalid content');
         if (Buffer.byteLength(content) > 12 * 1024) throw new Error('Write exceeds 12 KiB');
-        return changeFile(value, () => content, { fullPreview: true });
+        return changeFile(value, () => content, { fullPreview: true, toolName: 'write_file', args: { content } });
       }
     },
     {
-      name: 'edit_file', description: 'Apply up to eight exact text replacements to an existing UTF-8 file up to 64 KiB. Copy each old_text exactly from the file and include enough context for a unique match. All edits are reviewed together before writing.',
+      name: 'edit_file', replayPolicy: 'workspace', description: 'Apply up to eight exact text replacements to an existing UTF-8 file up to 64 KiB. Copy each old_text exactly from the file and include enough context for a unique match. All edits are reviewed together before writing.',
       parameters: schema({ path: string, edits: { type: 'array', minItems: 1, maxItems: 8, items: schema({
         old_text: { type: 'string', minLength: 1, maxLength: 12000 }, new_text: { type: 'string', maxLength: 12000 }
       }, ['old_text', 'new_text']) } }, ['path', 'edits']),
-      execute: ({ path: value, edits } = {}) => changeFile(value, before => replaceUnique(before?.text, edits), { fullPreview: false })
+      execute: ({ path: value, edits } = {}) => changeFile(value, before => replaceUnique(before?.text, edits), { fullPreview: false, toolName: 'edit_file', args: { edits } })
     },
     {
-      name: 'run_command', description: 'Run an approved shell command in the workspace. NO OS SANDBOX: commands can access files and network with your user privileges. Combined output capped at 64 KiB; timeout at most 60 seconds.',
+      name: 'run_command', replayPolicy: 'journal', operationIdentity: digest(root), description: 'Run an approved shell command in the workspace. NO OS SANDBOX: commands can access files and network with your user privileges. Combined output capped at 64 KiB; timeout at most 60 seconds.',
       parameters: schema({ command: string, timeout_ms: { type: 'integer', minimum: 1, maximum: 60000, default: 15000 } }, ['command']),
       async execute({ command, timeout_ms = 15000 } = {}) {
         if (typeof command !== 'string' || !command.trim() || command.includes('\0') || command.length > 12000) throw new Error('Invalid command');

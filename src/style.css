@@ -350,7 +350,7 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
 .task-pane ol > li::before { --status-icon: url("icons/lucide/circle.svg"); content: ""; grid-row: span 2; width: 14px; height: 14px; margin-top: 2px; background: var(--muted); mask: var(--status-icon) center / contain no-repeat; }
 .task-pane li[data-status="in_progress"]::before { --status-icon: url("icons/lucide/loader-circle.svg"); background: var(--accent); }
 .task-pane li:is([data-status="completed"], [data-status="verified"], [data-status="exited"])::before { --status-icon: url("icons/lucide/check.svg"); background: var(--accent); }
-.task-pane li:is([data-status="conflict"], [data-status="denied"], [data-status="failed"], [data-status="unconfirmed"], [data-status="command_failed"])::before { --status-icon: url("icons/lucide/x.svg"); background: var(--pending); }
+.task-pane li:is([data-status="conflict"], [data-status="denied"], [data-status="failed"], [data-status="unconfirmed"], [data-status="command_failed"], [data-status="remote_failed"], [data-status="unknown"])::before { --status-icon: url("icons/lucide/x.svg"); background: var(--pending); }
 .task-pane li[data-status="conflict"] > small { color: var(--pending); }
 .activity-file { display: block; margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-pane small { color: var(--muted); font-size: 12px; }

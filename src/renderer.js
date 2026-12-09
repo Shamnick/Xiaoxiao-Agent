@@ -1060,7 +1060,7 @@ const toolLabels = {
   read_file: '读取文件', write_file: '写入文件', edit_file: '修改代码', run_command: '执行命令', fetch_url: '读取网页'
 };
 const toolOutcomes = {
-  verified: '已写入并核对内容', unconfirmed: '已写入，内容待核对', exited: '退出码为 0', command_failed: '命令未成功',
+  verified: '已写入并核对内容', unconfirmed: '已写入，内容待核对', exited: '退出码为 0', command_failed: '命令未成功', remote_failed: '远程工具返回失败', unknown: '结果未知，未再次提交', replayed: '已查到原回执，未重提',
   skipped: '收到补充，已跳过', canceled: '已取消保存', conflict: '文件有新版本，已保留', denied: '已拒绝', failed: '执行失败', unchanged: '内容一致'
 };
 function renderActivity() {
