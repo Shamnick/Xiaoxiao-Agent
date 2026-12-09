@@ -37,7 +37,7 @@ function beginCheckpoint(userIndex, continuation) {
   };
 }
 
-function sourceRecord(source, capturedAt = Date.now()) {
+function sourceRecord(source) {
   if (!source || typeof source.path !== 'string' || !source.path || source.path.startsWith('/')
     || source.path.includes('\\') || source.path.split('/').some(part => !part || part === '.' || part === '..')
     || !Number.isSafeInteger(source.offsetBytes) || source.offsetBytes < 0
@@ -49,7 +49,8 @@ function sourceRecord(source, capturedAt = Date.now()) {
   return {
     path: source.path, offsetBytes: source.offsetBytes, bytesRead: source.bytesRead,
     size: source.size, modifiedAt: source.modifiedAt, sha256: source.sha256,
-    stable: source.stable === true, workspaceHash: source.workspaceHash, capturedAt
+    stable: source.stable === true, workspaceHash: source.workspaceHash,
+    capturedAt: Number.isSafeInteger(source.capturedAt) && source.capturedAt >= 0 ? source.capturedAt : Date.now()
   };
 }
 
