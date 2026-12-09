@@ -139,6 +139,25 @@ test('ranges reassemble UTF-8 source exactly with no missing characters or split
   await assert.rejects(tools.read_file.execute({ path: 'utf8.txt', offset_bytes: -1 }), /range/);
 });
 
+test('workspace reads return and persist a relative, byte-ranged source fingerprint without storing content', async t => {
+  const evidence = [];
+  const { workspace } = await setup(t, { onEvidence: reference => evidence.push(reference) });
+  const original = '前段🙂核心材料\n尾段';
+  await fs.writeFile(path.join(workspace, 'source.md'), original);
+  const tools = Object.fromEntries((await createTools({ workspace, onEvidence: reference => evidence.push(reference) })).map(tool => [tool.name, tool]));
+  const result = await tools.read_file.execute({ path: 'source.md', offset_bytes: Buffer.byteLength('前段'), max_bytes: Buffer.byteLength('🙂核心') });
+  assert.equal(result.content, '🙂核心');
+  assert.equal(result.source.offset_bytes, Buffer.byteLength('前段'));
+  assert.equal(result.source.bytes_read, Buffer.byteLength('🙂核心'));
+  assert.equal(result.source.size, Buffer.byteLength(original));
+  assert.equal(result.source.stable, true);
+  assert.equal(evidence.length, 1);
+  assert.equal(evidence[0].path, 'source.md');
+  assert.equal(evidence[0].sha256, require('../src/operation-journal').digest(Buffer.from('🙂核心')));
+  assert(!JSON.stringify(evidence).includes('核心材料'));
+  assert(!JSON.stringify(evidence).includes(workspace));
+});
+
 test('write_file recovers a committed write when its final receipt was not persisted', async t => {
   const { workspace } = await setup(t, { approve: async () => true });
   const operations = [];

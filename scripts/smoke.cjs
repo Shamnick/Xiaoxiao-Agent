@@ -4,7 +4,7 @@ const {createServer}=require('node:http');
 const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path'),assert=require('node:assert/strict');
 (async()=>{
  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'xiaoxiao-smoke-'));
- let requests=0, continuation, lastModel;
+ let requests=0, continuation, lastModel, crashRead, conversationId;
  const projectRequests=new Map();
  const sourceText='项目资料快照：交付版本为青竹。';
  const draftMarkdown=['# 工作目录报告','## 检查结果','找到 hello.txt。','| 文件 | 状态 |\n| --- | --- |\n| hello.txt | 已确认 |',...Array.from({length:32},(_, index)=>`### 验证记录 ${index+1}\n\n已核对本地工作目录，文件内容符合任务约定。`)].join('\n\n');
@@ -17,12 +17,20 @@ const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:pa
    res.setHeader('content-type','text/event-stream');
    const event=e=>res.write('data: '+JSON.stringify(e)+'\n\n');
    const prompt = body.messages.at(-1)?.content;
-   if(prompt==='WAIT' || prompt==='CRASH'){
-     event({choices:[{delta:{content:prompt==='WAIT'?'等待停止':'重启前已保存的进度'}}]});
+   if(prompt==='WAIT'){
+      event({choices:[{delta:{content:'等待停止'}}]});
+     return;
+   }
+   if(prompt==='CRASH_READ'){
+     requestTools([['read_file',{path:'hello.txt'}]]);
      return;
    }
    if(typeof prompt==='string' && prompt.startsWith('Continue the interrupted task')){
      continuation=JSON.parse(prompt.slice(prompt.indexOf('\n')+1));
+     if(continuation.originalRequest==='CRASH_READ'){
+       requestTools([['read_file',{path:'hello.txt'}]]);
+       return;
+     }
      event({choices:[{delta:{content:'续跑完成'},finish_reason:'stop'}]});res.end();return;
    }
    const toolNames = body.tools?.map(tool => tool.function.name) || [];
@@ -31,6 +39,20 @@ const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:pa
    function requestTools(calls) {
      event({choices:[{delta:{tool_calls:calls.map(([name,args],index)=>({index,id:name,function:{name,arguments:JSON.stringify(args)}}))},finish_reason:'tool_calls'}]});
      res.end();
+   }
+   if(body.messages.at(-1)?.role==='tool' && body.messages.at(-1)?.tool_call_id==='read_file'){
+     const lastUser=body.messages.findLast(message=>message.role==='user')?.content;
+     const read=JSON.parse(prompt);
+     if(lastUser==='CRASH_READ'){
+       crashRead=read;
+       event({choices:[{delta:{content:'重启前已保存的进度'}}]});
+       return;
+     }
+     if(typeof lastUser==='string' && lastUser.startsWith('Continue the interrupted task')){
+       assert.equal(read.source.sha256, continuation.sourceReferences.find(source=>source.path==='hello.txt').sha256);
+       assert.equal(read.content, 'hello');
+       event({choices:[{delta:{content:'续跑完成 · 已按资料摘要复核来源',finish_reason:'stop'}}]});res.end();return;
+     }
    }
    if(typeof prompt==='string' && prompt.startsWith('PROJECT_PROBE ')){
      const request={system:body.messages.find(message=>message.role==='system')?.content || '', tools:body.tools || []};
@@ -49,6 +71,10 @@ const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:pa
    }
    if(toolNames.includes('list_files') && !completedTools.length){
      requestTools([['list_files',{path:'.'}],['update_task_plan',checklist('in_progress')]]);
+     return;
+   }
+   if(toolNames.includes('read_file') && completedTools.includes('list_files') && !completedTools.includes('read_file')){
+     requestTools([['read_file',{path:'hello.txt'}]]);
      return;
    }
    if(toolNames.includes('save_task_draft') && !completedTools.includes('save_task_draft')){
@@ -110,9 +136,10 @@ const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:pa
    await page.locator('#settingsDialog').waitFor({state:'hidden'});
    const workspace=path.join(dir,'workspace');await fs.mkdir(workspace);await fs.writeFile(path.join(workspace,'hello.txt'),'hello');
    await app.evaluate(async({dialog},workspace)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[workspace]});},workspace);
-   await page.evaluate(async id=>{
+   conversationId = await page.evaluate(async id=>{
      const c=await window.nova.conversations.create({providerId:id,title:'集成测试'});
      await window.nova.conversations.save({id:c.id,agent:true});
+     return c.id;
    },providerId);
    await page.reload();
    await enterWorkspace(page);
@@ -178,7 +205,10 @@ const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:pa
    assert.equal(requests, 0);
    await promptInput.press('ControlOrMeta+Enter');
    await page.waitForFunction(()=>document.getElementById('chat').textContent.includes('桌面测试成功 ✓') && document.getElementById('stop').hidden && !document.getElementById('newChat').disabled);
-   assert.equal(requests,3);
+   assert.equal(requests,4);
+   const savedSources = await page.evaluate(async id => (await window.nova.conversations.list()).find(row => row.id === id).messages.at(-1).sources, conversationId);
+   assert.equal(savedSources.length,1);
+   assert.equal(savedSources[0].path,'hello.txt');
    assert.equal(lastModel, 'fixture-pro');
    assert.equal(await page.locator('#taskProgress').textContent(),'1 / 2 已完成');
    assert.equal(await page.locator('#taskSummaryCount').textContent(),'1 / 2 已完成');
@@ -188,6 +218,9 @@ const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:pa
    assert.equal(await page.locator('#taskPane').isVisible(),false);
    await page.locator('#taskSummary').click();
    assert.equal(await page.locator('#activityPanel').isVisible(),true);
+   assert.equal(await page.locator('#sourceEvidenceBlock').isVisible(),true);
+   assert.match(await page.locator('#sourceEvidence').textContent(),/hello\.txt/);
+   assert.match(await page.locator('#sourceEvidence').textContent(),/片段 SHA-256/);
    assert.equal(await page.locator('#taskPane').isVisible(),true);
    assert.equal(await page.locator('#toggleTaskPane').getAttribute('aria-expanded'),'true');
    assert.equal(await page.locator('#openDraft .i-file').isVisible(),true);
@@ -305,9 +338,13 @@ const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:pa
    assert.equal(continuation.partialAnswer,'等待停止');
    assert.equal(await page.locator('#resumeTask').isVisible(),false);
 
-   await page.locator('#prompt').fill('CRASH');
+   await page.locator('#prompt').fill('CRASH_READ');
    await page.locator('#send').click();
-   await page.waitForFunction(()=>document.getElementById('chat').textContent.includes('重启前已保存的进度'));
+   await page.waitForFunction(async id => {
+     const rows = await window.nova.conversations.list();
+     const run = rows.find(row => row.id === id)?.pendingRun;
+     return run?.sources?.some(source => source.path === 'hello.txt' && source.sha256 === '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824');
+   }, conversationId);
    const child=app.process();
    await new Promise((resolve,reject)=>{
      child.once('exit',resolve);
@@ -318,11 +355,14 @@ const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:pa
    await enterWorkspace(page);
    await page.locator('#history .session-link').filter({hasText:'集成测试'}).click();
    await page.waitForFunction(()=>document.getElementById('chat').textContent.includes('应用退出，任务已中断'));
-   assert.match(await page.locator('#chat').textContent(),/重启前已保存的进度/);
+   await page.locator('#taskSummary').click();
+   await page.locator('#sourceEvidenceBlock').waitFor({state:'visible'});
+   assert.match(await page.locator('#sourceEvidence').textContent(),/hello\.txt/);
    await page.locator('#resumeTask').click();
    await page.waitForFunction(()=>document.getElementById('chat').textContent.split('续跑完成').length===3 && document.getElementById('stop').hidden && !document.getElementById('newChat').disabled);
-   assert.equal(continuation.originalRequest,'CRASH');
-   assert.equal(continuation.partialAnswer,'重启前已保存的进度');
+   assert.equal(continuation.originalRequest,'CRASH_READ');
+   assert.deepEqual(continuation.sourceReferences.map(({path,availableInSelectedWorkspace})=>({path,availableInSelectedWorkspace})),[{path:'hello.txt',availableInSelectedWorkspace:true}]);
+   assert.equal(crashRead.content,'hello');
    await app.evaluate(({dialog},workspace)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[workspace]});},workspace);
    await page.locator('#newProject').click();
    await page.locator('#projectName').fill('研究工作区');

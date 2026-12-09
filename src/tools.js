@@ -12,7 +12,7 @@ const { operationKey, digest } = require('./operation-journal');
 const LIMIT = 64 * 1024;
 
 // Containment applies to file tools. Commands run with user privileges; cwd is not a sandbox.
-async function createTools({ workspace, approve, signal, mcp, onWrite, onOperation, recoveryOperations = [], legacyUnknownTools = [], readOnly = false } = {}) {
+async function createTools({ workspace, approve, signal, mcp, onWrite, onOperation, onEvidence, recoveryOperations = [], legacyUnknownTools = [], readOnly = false } = {}) {
   if (workspace === undefined || workspace === null || workspace === '') {
     return mcp && !readOnly ? await mcp.tools() : [];
   }
@@ -150,7 +150,16 @@ async function createTools({ workspace, approve, signal, mcp, onWrite, onOperati
           while (truncated && end > 0 && (buffer[end] & 0xc0) === 0x80) end--;
           const chunk = buffer.subarray(0, end);
           if ((truncated && !end) || !require('node:buffer').isUtf8(chunk)) throw Error('Expected a UTF-8 file and a character-aligned offset');
-          return { path: path.relative(root, target), content: chunk.toString('utf8'), truncated,
+          const after = await file.stat();
+          const reference = {
+            path: path.relative(root, target).split(path.sep).join('/'), offsetBytes: offset_bytes,
+            bytesRead: end, size: Number(stat.size), modifiedAt: Math.round(stat.mtimeMs),
+            sha256: digest(chunk), stable: stat.size === after.size && stat.mtimeMs === after.mtimeMs,
+            workspaceHash: digest(root)
+          };
+          await onEvidence?.(reference);
+          return { path: reference.path, content: chunk.toString('utf8'), truncated,
+            source: { offset_bytes: offset_bytes, bytes_read: end, size: reference.size, modified_at: reference.modifiedAt, sha256: reference.sha256, stable: reference.stable },
             ...(truncated && { next_offset_bytes: offset_bytes + end }) };
         } finally { await file.close(); }
       }

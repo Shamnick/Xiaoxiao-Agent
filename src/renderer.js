@@ -1067,6 +1067,7 @@ function renderActivity() {
   const run = currentRun();
   const last = current?.messages?.at(-1);
   const journal = run?.tools || last?.runTools || last?.recovery?.tools || [];
+  const sources = run?.sources || last?.sources || last?.recovery?.sources || [];
   $('activityLog').replaceChildren(...journal.map(tool => {
     const item = document.createElement('li');
     const title = document.createElement('span');
@@ -1090,8 +1091,21 @@ function renderActivity() {
     item.append(title, status);
     return item;
   }));
-  $('activityPanel').hidden = !journal.length;
-  $('activityCount').textContent = `${journal.length} 项`;
+  $('sourceEvidence').replaceChildren(...sources.map(source => {
+    const item = document.createElement('li');
+    const name = document.createElement('strong');
+    name.textContent = source.path;
+    name.title = source.path;
+    const evidence = document.createElement('small');
+    const end = source.offsetBytes + source.bytesRead;
+    evidence.textContent = `字节 ${source.offsetBytes}–${end} / ${source.size} · 片段 SHA-256 ${source.sha256.slice(0, 12)}…${source.stable ? '' : ' · 读取时文件变化'}`;
+    evidence.title = `SHA-256 ${source.sha256} · 读取时间 ${new Date(source.capturedAt).toLocaleString('zh-CN')}`;
+    item.append(name, evidence);
+    return item;
+  }));
+  $('sourceEvidenceBlock').hidden = !sources.length;
+  $('activityPanel').hidden = !journal.length && !sources.length;
+  $('activityCount').textContent = `${journal.length} 项活动${sources.length ? ` · ${sources.length} 份资料` : ''}`;
   const lastConflict = journal.findLast(tool => tool.outcome === 'conflict');
   const conflictDetail = lastConflict ? `${lastConflict.workspaceFile ? `${lastConflict.workspaceFile} 在审阅期间发生变化。` : '工作目录在审阅期间发生变化。'}已保留磁盘上的版本。` : '';
   $('writeConflict').hidden = !lastConflict;
@@ -1829,6 +1843,9 @@ function handleRunEvent(event) {
     }
   } else if (type === 'tool') {
     run.tools = event.journal;
+    if (visible) renderActivity();
+  } else if (type === 'sources') {
+    run.sources = event.sources;
     if (visible) renderActivity();
   } else if (type === 'status') {
     run.status = event.text;

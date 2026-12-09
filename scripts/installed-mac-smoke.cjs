@@ -12,6 +12,8 @@ function main() {
   fs.accessSync(executable, fs.constants.X_OK);
   const version = execFileSync('/usr/libexec/PlistBuddy',
     ['-c', 'Print :CFBundleShortVersionString', path.join(bundle, 'Contents/Info.plist')], {encoding:'utf8'}).trim();
+  const expectedVersion = require('../package.json').version;
+  if (version !== expectedVersion) throw Error(`安装版版本 ${version} 与源码版本 ${expectedVersion} 不一致。`);
   console.log('正在验收安装版 ' + version + ' · ' + bundle);
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'xiaoxiao-installed-check-'));
   try {
@@ -19,7 +21,7 @@ function main() {
     const env = {...process.env, TMPDIR:tmp, XIAOXIAO_SMOKE_EXECUTABLE:executable};
     delete env.XIAOXIAO_SMOKE_QA_DIR;
     execFileSync('/usr/bin/swift', [path.join(__dirname, 'check-mac-window.swift'), bundle], {env, stdio:'inherit'});
-    for (const suite of ['proof-studio-smoke.cjs', 'chat-delivery-smoke.cjs']) {
+    for (const suite of ['context-smoke.cjs', 'proof-studio-smoke.cjs', 'chat-delivery-smoke.cjs']) {
       execFileSync(process.execPath, [path.join(__dirname, suite)], {env, stdio:'inherit'});
     }
   } finally {

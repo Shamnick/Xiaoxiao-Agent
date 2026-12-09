@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { runAgent } = require('../src/providers');
-const { beginCheckpoint, recordTool, recordOperation, failRun, resumeContext } = require('../src/run-recovery');
+const { MAX_SOURCE_REFERENCES, beginCheckpoint, recordTool, recordOperation, recordSource, failRun, resumeContext } = require('../src/run-recovery');
 const { AgentContext } = require('../src/agent-context');
 const { operationKey, upsertOperation } = require('../src/operation-journal');
 
@@ -123,6 +123,10 @@ test('long active task keeps its goal, steering, balanced batches and successful
 
 test('repeated resume keeps original request, reviewed operation, old and new steering and delivered file', () => {
   const run = beginCheckpoint(0);
+  const { digest } = require('../src/operation-journal');
+  recordSource(run, { path: '资料/brief.md', offsetBytes: 0, bytesRead: 20, size: 20, modifiedAt: 1760000000000,
+    sha256: digest('材料'), stable: true, workspaceHash: digest('/workspace') });
+  recordSource(run, { path: '/private/secret.md', offsetBytes: 0, bytesRead: 3, size: 3, modifiedAt: 1, sha256: digest('secret') });
   run.operations.push({ key: 'op-1', name: 'write_file', state: 'prepared', path: 'report.md' });
   run.partial = '已经保存';
   run.updates.push({ text: '蓝色', sent: false });
@@ -130,21 +134,46 @@ test('repeated resume keeps original request, reviewed operation, old and new st
   recordTool(run, { name: 'save_artifact', phase: 'start' });
   recordTool(run, { name: 'save_artifact', phase: 'end' });
   let chat = failRun({ messages: [goal], pendingRun: run }, '断线');
-  chat.pendingRun = beginCheckpoint(2, resumeContext(chat));
+  chat.pendingRun = beginCheckpoint(2, resumeContext(chat, '/workspace'));
   assert.deepEqual(chat.pendingRun.operations.map(({ id, ...operation }) => operation), [{ key: 'op-1', name: 'write_file', state: 'prepared', path: 'report.md' }]);
   chat.messages.push({ role: 'user', content: '继续' });
   chat.pendingRun.updates.push({ text: '保留文件', sent: true });
   recordTool(chat.pendingRun, { name: 'write_file', phase: 'start' });
   chat = failRun(chat, '第二次断线');
-  const { text } = resumeContext(chat);
+  const { text } = resumeContext(chat, '/workspace');
   const context = JSON.parse(text.slice(text.indexOf('\n') + 1));
   assert.equal(context.originalRequest, goal.content);
   assert.equal(context.partialAnswer, '已经保存');
   assert.deepEqual(context.savedFiles, ['成品.html']);
   assert(!text.includes('/private/'));
   assert.deepEqual(context.additionalUserInstructions, ['蓝色', '保留文件']);
+  assert.deepEqual(context.sourceReferences, [{ path: '资料/brief.md', offsetBytes: 0, bytesRead: 20, size: 20,
+    modifiedAt: 1760000000000, sha256: digest('材料'), stable: true, availableInSelectedWorkspace: true }]);
+  const wrongWorkspace = JSON.parse(resumeContext(chat, '/other-workspace').text.split('\n').at(-1));
+  assert.equal(wrongWorkspace.sourceReferences[0].availableInSelectedWorkspace, false);
+  assert.match(resumeContext(chat, '/workspace').text, /re-read relevant references/);
   assert.deepEqual(context.recentToolCalls.map(x => x.finished), [true, false]);
   assert.deepEqual(chat.messages.at(-1).artifacts, run.artifacts);
+});
+
+test('source evidence is bounded, relative-only, and never persists source contents', () => {
+  const run = beginCheckpoint(0);
+  const { digest } = require('../src/operation-journal');
+  for (let index = 0; index < MAX_SOURCE_REFERENCES + 3; index++) {
+    recordSource(run, {
+      path: `docs/${index}.md`, offsetBytes: 0, bytesRead: 7, size: 7, modifiedAt: 1760000000000,
+      sha256: digest(`source ${index}`), stable: true, workspaceHash: digest('/workspace'), content: 'must not be persisted'
+    });
+  }
+  recordSource(run, {
+    path: '../outside.md', offsetBytes: 0, bytesRead: 1, size: 1, modifiedAt: 1,
+    sha256: digest('x'), stable: true, workspaceHash: digest('/workspace')
+  });
+  assert.equal(run.sources.length, MAX_SOURCE_REFERENCES);
+  assert.equal(run.sources[0].path, 'docs/0.md');
+  assert.equal(run.sources.at(-1).path, `docs/${MAX_SOURCE_REFERENCES + 2}.md`);
+  assert(run.sources.every(source => !Object.hasOwn(source, 'content')));
+  assert.doesNotMatch(JSON.stringify(run.sources), /must not be persisted/);
 });
 
 test('fresh same-argument commands may run again and interrupted operations stay unknown without replay', async () => {

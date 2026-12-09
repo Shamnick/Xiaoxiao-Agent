@@ -362,6 +362,12 @@ textarea::placeholder, input::placeholder { color: var(--muted); }
 .draft-metadata { margin: 0 0 4px; color: var(--muted); font-size: 12px; }
 #activityLog { max-height: 290px; overflow: auto; }
 #activityLog > li { padding-block: 5px; }
+.source-evidence-block { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+.source-evidence-block h4 { margin: 0; color: var(--muted); font-size: 11px; font-weight: 650; }
+#sourceEvidence { max-height: 210px; overflow: auto; }
+#sourceEvidence > li { grid-template-columns: 15px minmax(0, 1fr); padding-block: 6px; }
+#sourceEvidence strong { min-width: 0; overflow-wrap: anywhere; font-size: 12px; font-weight: 580; }
+#sourceEvidence small { grid-column: 2; overflow-wrap: anywhere; font-size: 10px; }
 .inspector-backdrop { display: none; }
 
 /* Workspace files and review */

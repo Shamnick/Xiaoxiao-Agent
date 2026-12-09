@@ -1,7 +1,7 @@
 const {app,BrowserWindow,ipcMain,Menu,safeStorage,dialog,nativeTheme,clipboard}=require('electron');
 const path=require('node:path'),fs=require('node:fs'),{randomUUID,createHash}=require('node:crypto'),{pathToFileURL}=require('node:url');
 const { workspaceGuidance, withGuidance } = require('./workspace-guidance');
-const { MAX_PARTIAL, beginCheckpoint, recordTool, recordOperation, failRun, resumeContext } = require('./run-recovery');
+const { MAX_PARTIAL, beginCheckpoint, recordTool, recordOperation, recordSource, failRun, resumeContext } = require('./run-recovery');
 const {Store}=require('./store');
 const SteeringUpdates = require('./steering-updates');
 const Trace = require('./run-trace');
@@ -89,8 +89,8 @@ function sendToWindow(channel, payload) {
   if (contents && !contents.isDestroyed() && contents.getURL() === pageUrl) contents.send(channel, payload);
 }
 
-function runSnapshot({ conversationId, requestId, text, status, interaction, stopping, finishing, steerable, updates, metrics, trace }) {
-  return { conversationId, requestId, text, status, interaction, stopping, finishing, steerable, updates, metrics, trace };
+function runSnapshot({ conversationId, requestId, text, status, interaction, stopping, finishing, steerable, updates, metrics, trace, sources }) {
+  return { conversationId, requestId, text, status, interaction, stopping, finishing, steerable, updates, metrics, trace, sources };
 }
 const encrypted=()=>safeStorage.isEncryptionAvailable()&&(process.platform!=='linux'||safeStorage.getSelectedStorageBackend()!=='basic_text');
 function seal(value){
@@ -1021,7 +1021,7 @@ async function runConversation(sender, { conversationId, text, attachmentId, att
   if (workspaceBusy(workspace)) {
     throw Error('这个工作目录已有任务运行。请等它结束，或选择另一个目录。');
   }
-  const continuation = resume === true ? resumeContext(c) : null;
+  const continuation = resume === true ? resumeContext(c, workspace) : null;
   const ids = attachmentIds ?? (attachmentId ? [attachmentId] : []);
   if (!Array.isArray(ids) || ids.length > 4 || new Set(ids).size !== ids.length) throw Error('每条消息最多引用四份文件');
   const queued = sender ? attachments.get(sender.id) : null;
@@ -1062,6 +1062,7 @@ async function runConversation(sender, { conversationId, text, attachmentId, att
   const input = continuation?.text || text;
   history.push(currentMedia?.length ? visualContent(p, input, currentMedia)[0] : { role: 'user', content: input });
   c.pendingRun = beginCheckpoint(c.messages.length, continuation);
+  run.sources = c.pendingRun.sources;
   run.metrics = c.pendingRun.metrics = emptyMetrics();
   run.trace = c.pendingRun.trace = Trace.createTrace(continuation?.checkpoint.trace);
   const publishTrace = () => emit({type:'trace', trace:run.trace});
@@ -1193,6 +1194,12 @@ async function runConversation(sender, { conversationId, text, attachmentId, att
       tools.push(...await createTools({ workspace, approve: permission, signal, readOnly,
         recoveryOperations: c.pendingRun.recoveryOperations, legacyUnknownTools: c.pendingRun.legacyUnknownTools,
         async onOperation(operation) { recordOperation(c.pendingRun, operation); persist(c); },
+        async onEvidence(reference) {
+          recordSource(c.pendingRun, reference);
+          run.sources = c.pendingRun.sources;
+          persist(c);
+          emit({ type: 'sources', sources: run.sources });
+        },
         onWrite(review) {
         emit({ type: 'workspace-changes', ...recordWorkspaceChange(c, workspace, review) });
       } }));
@@ -1253,7 +1260,7 @@ async function runConversation(sender, { conversationId, text, attachmentId, att
     signal.throwIfAborted();
     const { pendingRun, ...completed } = c;
     Trace.finish(pendingRun.trace, 'replied');
-    const message = { trace: pendingRun.trace, role: 'assistant', content: answer, metrics: pendingRun.metrics, ...(planning && { planOnly: true }), artifacts: pendingRun.artifacts, runTools: pendingRun.tools, clarifications: pendingRun.clarifications, updates: pendingRun.updates };
+    const message = { trace: pendingRun.trace, role: 'assistant', content: answer, metrics: pendingRun.metrics, ...(planning && { planOnly: true }), artifacts: pendingRun.artifacts, runTools: pendingRun.tools, sources: pendingRun.sources, clarifications: pendingRun.clarifications, updates: pendingRun.updates };
     saved = persist({ ...completed, messages: [...c.messages, message] });
     return { text: answer, conversation: saved };
   } catch (error) {

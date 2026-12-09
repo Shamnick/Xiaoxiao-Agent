@@ -46,7 +46,8 @@ const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwM
     await page.locator('#generationImageModel').selectOption(p.id);
     await page.locator('#generationImagePrompt').fill('重启验证');
     await page.locator('#runGeneration').click();
-    await page.waitForFunction(async () => Object.values(await nova.generation.receipts()).includes('accepted'));
+    await page.waitForFunction(async () => Object.values(await nova.generation.receipts()).includes('accepted')
+      && Object.values(store.read('video-receipts', {})).some(receipt => receipt.imagePath === '/v1/jobs/first'));
     const [id, receipt] = Object.entries(store.read('video-receipts', {}))[0];
     assert.deepEqual(Object.keys(receipt).sort(), ['connection','imagePath','kind']);
     assert.equal(receipt.imagePath, '/v1/jobs/first');
