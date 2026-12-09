@@ -6,6 +6,7 @@ const {Store}=require('./store');
 const SteeringUpdates = require('./steering-updates');
 const Trace = require('./run-trace');
 const proof = require('./proof-versions');
+const CreativeWorkflows = require('./creative-workflows');
 const proofRequests = new Map();
 const { emptyMetrics, applyMetric } = require('./conversation-metrics');
 const { taskPlanTool, taskDraftTool, taskDrafts } = require('./task-plan');
@@ -18,6 +19,58 @@ const CapabilityEvidence = require('./model-capabilities');
 const { imageDimensions } = require('./media-dimensions');
 const { verifyFileEvidence } = require('./write-verification');
 const { fileEvidence } = require('./delivery-evidence');
+function creativeScope(input = {}) {
+  if (input.conversationId && input.projectId) throw Error('创作范围无效');
+  if (input.conversationId) return 'conversation:' + conversation(input.conversationId).id;
+  if (input.projectId) return 'project:' + project(input.projectId).id;
+  if (input.scopeKey === 'home' || input.scopeKey == null) return 'home';
+  const match = /^(project|conversation):([a-f0-9-]{36})$/i.exec(input.scopeKey);
+  if (!match) throw Error('创作范围无效');
+  return match[1] + ':' + (match[1] === 'project' ? project(match[2]).id : conversation(match[2]).id);
+}
+function workflowOutput(result) {
+  const asset = result?.assets?.[0] || result;
+  if (!asset?.data || typeof asset.mimeType !== 'string') throw Error('创作节点没有可核验的输出文件');
+  const bytes = Buffer.from(asset.data, 'base64');
+  return { sha256:createHash('sha256').update(bytes).digest('hex'), bytes:bytes.length, mimeType:asset.mimeType };
+}
+async function readCreativePoster(row) {
+  const target = path.resolve(dataRoot, row.poster.path);
+  const root = path.join(dataRoot, 'Creative') + path.sep;
+  if (!target.startsWith(root)) throw Error('海报参考帧路径无效');
+  const check = await verifyFileEvidence(target, { expectedBytes:row.poster.bytes, expectedHash:row.poster.sha256 });
+  if (check.existence.status !== 'present' || check.content.status !== 'matched') throw Error('已采纳海报与本地回执不符，请重新采纳');
+  const bytes = await fs.promises.readFile(target);
+  return {data:bytes.toString('base64'),mimeType:'image/png',versionId:row.poster.versionId};
+}
+async function beginCreativeStage(input, selected) {
+  const link = input.creative;
+  if (!link) return null;
+  const stage = input.kind === 'video' ? 'video' : input.kind === 'audio' ? 'voiceover' : null;
+  if (!stage || link.stage !== stage) throw Error('工作流节点与生成类型不一致');
+  const row = CreativeWorkflows.getRecord(store, link.workflowId);
+  if (link.scope !== row.scopeKey || typeof link.posterHash !== 'string') throw Error('工作流归属或版本无效');
+  const recovering = input.resume === true || input.cancelRemote === true;
+  const prior = (stage === 'video' ? row.videoAttempts : row.narrationAttempts).find(item => item.requestId === input.requestId);
+  if (recovering) {
+    if (!prior || prior.posterHash !== link.posterHash) throw Error('无法关联原创作节点');
+  } else {
+    if (row.poster.sha256 !== link.posterHash) throw Error('海报已经替换，请从当前版本重新确认');
+    if (stage === 'video') {
+      if (link.confirmed !== true || !selected || link.model !== selected.model || link.baseUrl !== selected.baseUrl || link.endpoint !== (input.endpoint || '/videos')) {
+        throw Error('请确认海报、视频模型和提交目标后再生成');
+      }
+      input.videoReference = await readCreativePoster(row);
+      input.videoReferenceField = link.referenceField || 'input_reference';
+      input.destination = {baseUrl:selected.baseUrl,model:selected.model};
+      if (CreativeWorkflows.getRecord(store, link.workflowId).poster.sha256 !== link.posterHash) throw Error('海报已经替换，请重新确认');
+    } else if (link.videoRequestId !== row.videoAttempts.at(-1)?.requestId) throw Error('视频节点已更改，请重新选择旁白来源');
+  }
+  const base = {workflowId:row.id, stage, requestId:input.requestId};
+  CreativeWorkflows.updateStage(store, {...base,event:'begin',resume:recovering,
+    ...(stage === 'voiceover' && {textHash:createHash('sha256').update(String(input.prompt || '')).digest('hex')})});
+  return base;
+}
 function capabilityEvidence(connection, operation) {
   try { return CapabilityEvidence.list(capabilityStore, connection, operation); }
   catch (error) { console.error('Could not read model capability evidence:', error.message); return []; }
@@ -266,7 +319,10 @@ handle('generation:run', async (sender, input) => {
   const selectedRow = input.providerId === 'macos-system-speech' ? null : providerChoices().find(row => row.id === input.providerId);
   const evidenceConnection = selectedRow && { id: selectedRow.connectionId || selectedRow.id,
     kind: selected.kind, baseUrl: selected.baseUrl, model: selected.model };
-  let submitted, responseReceived = false, submitStatus;
+  let submitted, responseReceived = false, submitStatus, creative;
+  const stageState = (state, extra = {}) => {
+    if (creative) CreativeWorkflows.updateStage(store, {...creative,event:'state',state,...extra});
+  };
   const saveCapability = observation => {
     if (!evidenceConnection || !capabilityStore) return;
     try { CapabilityEvidence.record(capabilityStore, evidenceConnection, {...observation, requestId:input.requestId}); }
@@ -283,6 +339,7 @@ handle('generation:run', async (sender, input) => {
         submitStatus = event.httpStatus;
         saveCapability({ ...submitted, httpStatus:event.httpStatus,
           outcome:event.httpStatus >= 400 ? 'http_rejected' : 'accepted' });
+        if (creative) stageState(event.httpStatus >= 400 ? 'failed' : 'accepted', {httpStatus:event.httpStatus});
       }
       if (generationRequests.get(sender.id) === request && !sender.isDestroyed()) {
         const { route:_, operation:__, ...publicEvent } = event;
@@ -292,13 +349,19 @@ handle('generation:run', async (sender, input) => {
   };
   generationRequests.set(sender.id, request);
   try {
+    creative = await beginCreativeStage(input, selected);
     if (input.kind === 'audio' && input.providerId === 'macos-system-speech') {
       if (input.resume || input.cancelRemote || mediaReceipts()[request.id]) throw Error('本机语音不支持恢复远程任务');
       options.onStatus({phase:'synthesize',text:'正在本机合成旁白…'});
-      return await synthesizeLocalSpeech(input,options.signal);
+      const speech = await synthesizeLocalSpeech(input,options.signal);
+      if (creative) stageState('completed', {output:workflowOutput(speech)});
+      return speech;
     }
     const result = await runMediaWorkflow(selected, input, options, {
-      read:() => mediaReceipts()[request.id], write:record => rememberMedia(request.id, record)
+      read:() => mediaReceipts()[request.id], write:record => {
+        rememberMedia(request.id, record);
+        if (record?.remoteId) stageState(record.canceled ? 'canceled' : 'accepted');
+      }
     });
     let observationSource = submitted;
     if (!observationSource && input.resume && evidenceConnection) {
@@ -317,8 +380,14 @@ handle('generation:run', async (sender, input) => {
           output:{ count:assets.length, mimeType:first.mimeType, bytes:bytes.length, ...dimensions } });
       }
     }
+    if (creative && !input.cancelRemote) stageState('completed', {output:workflowOutput(result)});
     return result;
   } catch (error) {
+    if (creative) {
+      const receipt = receiptState(mediaReceipts()[request.id]);
+      stageState(receipt === 'canceled' ? 'canceled' : receipt === 'accepted' ? 'accepted' : submitted && !responseReceived || receipt === 'unknown' && !(submitStatus >= 400) ? 'unknown' : 'failed',
+        Number.isInteger(submitStatus) ? {httpStatus:submitStatus} : {});
+    }
     if (submitted && !responseReceived) saveCapability({ ...submitted, outcome:'transport_unknown' });
     throw error;
   } finally {
@@ -454,6 +523,40 @@ function proofShelf(projectId) {
 function proofBook(scope) {
   return scope.conversationId ? conversation(scope.conversationId).proofBook : store.read(proofShelf(scope.projectId), {});
 }
+handle('proof:creativeList', (_, input) => CreativeWorkflows.list(store, creativeScope(input), input.brief));
+handle('proof:creativePoster', async (_, input) => {
+  const row = CreativeWorkflows.getRecord(store, input?.workflowId);
+  const target = path.resolve(dataRoot, row.poster.path);
+  if (!target.startsWith(path.join(dataRoot, 'Creative') + path.sep)) throw Error('海报参考帧路径无效');
+  const check = await verifyFileEvidence(target, {expectedBytes:row.poster.bytes,expectedHash:row.poster.sha256});
+  if (check.existence.status !== 'present' || check.content.status !== 'matched') throw Error('已采纳海报与本地回执不符');
+  return 'data:image/png;base64,' + (await fs.promises.readFile(target)).toString('base64');
+});
+handle('proof:acceptPoster', async (_, input) => {
+  const scopeKey = creativeScope(input);
+  const version = proof.snapshot(proofBook(input), input.brief);
+  if (version.id !== input.base) throw Error('海报版本已更新，请重新预览后采纳');
+  if (typeof input.png !== 'string' || input.png.length > 4 * Math.ceil(16 * 1024 * 1024 / 3) ||
+      !/^[A-Za-z0-9+/]+={0,2}$/.test(input.png)) throw Error('海报 PNG 无效或超过 16 MiB');
+  const bytes = Buffer.from(input.png, 'base64');
+  const size = imageDimensions(bytes, 'image/png');
+  if (!size || bytes.length > 16 * 1024 * 1024) throw Error('海报 PNG 无法核验');
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  const existing = CreativeWorkflows.list(store, scopeKey, input.brief)[0];
+  const id = existing?.id || randomUUID();
+  const relative = 'Creative/' + id + '-' + sha256 + '.png';
+  const target = path.join(dataRoot, relative);
+  await fs.promises.mkdir(path.dirname(target), {recursive:true, mode:0o700});
+  try { await fs.promises.writeFile(target, bytes, {flag:'wx',mode:0o600}); }
+  catch (error) { if (error.code !== 'EEXIST') throw error; }
+  const check = await verifyFileEvidence(target, {expectedBytes:bytes.length, expectedHash:sha256});
+  if (check.existence.status !== 'present' || check.content.status !== 'matched') throw Error('海报落盘核验失败，请重试');
+  if (proof.snapshot(proofBook(input), input.brief).id !== input.base) throw Error('海报版本已更新，请重新预览后采纳');
+  return CreativeWorkflows.acceptPoster(store, {id,scopeKey,brief:input.brief,versionId:version.id,poster:{
+    versionId:version.id,number:version.number,title:version.current.title,body:version.current.body,voice:version.current.voice,
+    path:relative,sha256,bytes:bytes.length,width:size.width,height:size.height
+  }});
+});
 handle('proof:read', (_, input) => proof.snapshot(proofBook(input), input.brief));
 handle('proof:art', async (_, input) => {
   const version = proof.snapshot(proofBook(input), input.brief);

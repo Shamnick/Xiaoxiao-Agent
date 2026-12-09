@@ -269,7 +269,7 @@
     const image = el('proofDeliveryImage');
     image.removeAttribute('src');
     image.hidden = true;
-    el('proofSavePng').disabled = true;
+    el('proofSavePng').disabled = el('proofAdoptPoster').disabled = true;
     el('proofDeliveryStatus').textContent = '正在排版…';
     el('proofDeliveryMeta').textContent = version.brief.edition;
     delivery.showModal();
@@ -285,7 +285,27 @@
       el('proofDeliveryMeta').textContent = version.brief.edition + ' · v' + version.number + ' · ' + raster.width + ' × ' + raster.height;
       el('proofDeliveryStatus').textContent = '';
       el('proofSavePng').disabled = false;
+      el('proofAdoptPoster').disabled = false;
     } catch (error) { if (turn === deliveryTurn) el('proofDeliveryStatus').textContent = errorMessage(error); }
+  };
+  el('proofAdoptPoster').onclick = async () => {
+    if (!sheet || savingPng || !session) return;
+    savingPng = true;
+    el('proofSavePng').disabled = el('proofAdoptPoster').disabled = el('proofDeliveryClose').disabled = true;
+    el('proofDeliveryStatus').textContent = '正在核验并采纳当前海报…';
+    try {
+      const accepted = await api.acceptPoster({...scope,brief:el('proofBrief').value,base:session.id,png:sheet.data});
+      el('proofDeliveryStatus').textContent = '海报已采纳 · 视频仍需单独确认后提交。';
+      opener = null;
+      window.xiaoxiaoCreativeWorkflow.activate(accepted);
+      delivery.close();
+      dialog.close();
+    } catch (error) { el('proofDeliveryStatus').textContent = errorMessage(error); }
+    finally {
+      savingPng = false;
+      el('proofSavePng').disabled = el('proofAdoptPoster').disabled = el('proofDeliveryClose').disabled = false;
+      if (delivery.open) el('proofAdoptPoster').focus();
+    }
   };
   el('proofSavePng').onclick = async () => {
     if (!sheet || savingPng) return;

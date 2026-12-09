@@ -169,8 +169,12 @@ function normalizeImage(asset) {
   return { ...asset, mimeType, filename: 'xiaoxiao-image.' + (mimeType === 'image/jpeg' ? 'jpg' : mimeType.slice(6)) };
 }
 
-function imageEditForm(reference, fields) {
+function imageUploadForm(reference, fields, fieldName) {
   const { mimeType, data } = reference || {};
+  if (typeof fieldName !== 'string' || !/^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/.test(fieldName) ||
+      (fieldName !== 'image' && ['model','prompt','seconds','size','input','image','image[]','mask'].includes(fieldName))) {
+    throw Error('视频参考图字段名无效');
+  }
   const limit = 16 * 1024 * 1024;
   if (typeof data !== 'string' || data.length > 4 * Math.ceil(limit / 3) ||
       !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) throw Error('参考图无效或超过 16 MiB');
@@ -179,12 +183,12 @@ function imageEditForm(reference, fields) {
   if (!mime || mime !== mimeType || bytes.length > limit) throw Error('请选择 16 MiB 以内的 PNG、JPEG 或 WebP 原图');
   const form = new FormData();
   for (const [key, value] of Object.entries(fields)) {
-    if (['image', 'image[]', 'mask'].includes(key) || !['string', 'number', 'boolean'].includes(typeof value)) {
-      throw Error('参考图编辑仅支持标量参数，图片由所选原图提供');
+    if (['image', 'image[]', 'mask', 'input_reference'].includes(key) || !['string', 'number', 'boolean'].includes(typeof value)) {
+      throw Error('参考图请求仅支持标量参数，图片由已确认的原图提供');
     }
     form.set(key, String(value));
   }
-  form.set('image', new Blob([bytes], { type: mime }), 'reference.' + mime.split('/')[1]);
+  form.set(fieldName, new Blob([bytes], { type: mime }), 'reference.' + mime.split('/')[1]);
   return form;
 }
 
@@ -288,13 +292,15 @@ async function imageOutput(payload, {signal, request, observer}) {
   return { ...images[0], assets: images, ...(Number.isSafeInteger(payload.usage?.total_tokens) && payload.usage.total_tokens >= 0 && {totalTokens:payload.usage.total_tokens}) };
 }
 
-function observedParameters(kind, body) {
+function observedParameters(kind, body, referenceAttached = false) {
   const keys = {image:['size','quality','n','complexity'], video:['size','seconds'], audio:['response_format','speed']}[kind];
-  return Object.fromEntries(keys.flatMap(key => {
+  const output = Object.fromEntries(keys.flatMap(key => {
     const value = body[key];
     return (typeof value === 'number' && Number.isFinite(value) ||
       typeof value === 'string' && /^[a-z0-9×._-]{1,32}$/i.test(value)) ? [[key,value]] : [];
   }));
+  if (kind === 'video' && referenceAttached) output.reference_image = 'attached';
+  return output;
 }
 
 async function generateAsset(provider, input, { signal, request = fetch, pollDelayMs = 2000, onStatus = () => {}, onSubmit = () => {}, onVideoId = () => {}, onImageJob = () => {} } = {}) {
@@ -304,8 +310,13 @@ async function generateAsset(provider, input, { signal, request = fetch, pollDel
   const prompt = String(input.prompt || '').trim();
   if (!prompt || prompt.length > 8000) throw Error('请输入 1 至 8000 个字符的生成内容');
   const editingImage = input.reference != null;
+  const usingVideoReference = input.videoReference != null;
   if (editingImage && (kind !== 'image' || input.destination?.baseUrl !== provider.baseUrl ||
       input.destination?.model !== provider.model)) throw Error('参考图发送目标已更改，请重新选择模型后提交');
+  if (usingVideoReference && (kind !== 'video' || input.destination?.baseUrl !== provider.baseUrl ||
+      input.destination?.model !== provider.model || typeof input.videoReference.versionId !== 'string')) {
+    throw Error('海报参考帧与当前视频模型不一致，请重新采纳并确认');
+  }
   const url = editingImage ? endpoint(provider.baseUrl, input.editEndpoint, '/images/edits')
     : endpoint(provider.baseUrl, input.endpoint, defaults[kind]);
   let requestPrompt = prompt;
@@ -339,18 +350,19 @@ async function generateAsset(provider, input, { signal, request = fetch, pollDel
       throw Error('高级参数与所选输出规格重复，请移除重复的 size、quality、complexity 或 n。');
     }
     if (Object.hasOwn(input.options, 'model')) throw Error('请在模型选择器中选择模型，并从高级参数中移除 model。');
-    if (editingImage && Object.hasOwn(input.options, 'prompt')) throw Error('请在工作室中填写参考图的提示词');
+    const referenceField = input.videoReferenceField || 'input_reference';
+    if ((editingImage || usingVideoReference) && ['prompt','input_reference','image','image[]','mask',referenceField].some(key => Object.hasOwn(input.options, key))) throw Error('请在工作室中填写提示词，参考图由所选原图提供');
     Object.assign(body, input.options);
   }
   const init = { method: 'POST', headers: headers(provider), body: JSON.stringify(body), signal, redirect: 'error' };
-  if (editingImage) {
-    init.body = imageEditForm(input.reference, body);
+  if (editingImage || usingVideoReference) {
+    init.body = imageUploadForm(editingImage ? input.reference : input.videoReference, body, editingImage ? 'image' : (input.videoReferenceField || 'input_reference'));
     delete init.headers['content-type'];
   }
   signal?.throwIfAborted();
   onSubmit();
   onStatus({phase:'submit', text:'正在等待服务响应', operation:kind + '.generate', route:new URL(url).pathname,
-    parameters:observedParameters(kind, body)});
+    parameters:observedParameters(kind, body, usingVideoReference)});
   const response = await request(url, init);
   observer.headers(response, 'submitHeaders');
   if (!response.ok) {

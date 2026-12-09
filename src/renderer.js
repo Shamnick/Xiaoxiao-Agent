@@ -507,6 +507,7 @@ function changeView(item, projectId, focus = true) {
   if (current) scrollPositions.set(key, previewScroll ? previewScroll.top : nearBottom() ? null : $('scrollArea').scrollTop);
   current = item;
   selectedProjectId = projectId;
+  window.dispatchEvent(new CustomEvent('xiaoxiao:view-changed'));
   const saved = unsent.get(viewKey()) || ChatDrafts.read(localStorage, viewKey());
   missingReferences = saved?.missing || [];
   if (!current) {

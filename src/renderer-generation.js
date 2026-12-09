@@ -228,7 +228,7 @@ function saveCreationDraft() {
   draft.fields = captureFields();
   creationDrafts.set(id, draft);
   try {
-    if (draft.text.trim() || draft.editing || draft.reference) localStorage.setItem(draftPrefix + id, JSON.stringify(draft));
+    if (draft.text.trim() || draft.editing || draft.reference || draft.creative) localStorage.setItem(draftPrefix + id, JSON.stringify(draft));
     else localStorage.removeItem(draftPrefix + id);
   } catch (error) { $('generationStatus').textContent = '草稿暂时只能在本窗口找回 · ' + errorMessage(error); }
 }
@@ -350,6 +350,7 @@ function setGenerationTab(kind, threadId = activeThreads[kind]) {
   $('generationPromptLabel').textContent = generationPromptLabels[kind];
   $('generationPromptCount').textContent = `${prompt?.value.length || 0} / 8,000`;
   $('generationTypeLabel').textContent = generationLabels[kind];
+  void refreshCreativeWorkflow();
   $('generationStatus').textContent = runningCreation?.item.threadId === threadId ? runningCreation.status || '正在生成…' : '';
   prompt.placeholder = generationPlaceholders[kind];
   $('generationPreset').hidden = kind === 'image';
@@ -360,6 +361,128 @@ function setGenerationTab(kind, threadId = activeThreads[kind]) {
   renderGenerationPresets();
   renderGenerationHistory();
 }
+
+// A link is created only by adopting a poster or selecting a specific finished video.
+let creativeView = null;
+let creativeRevision = 0;
+let videoReview = null;
+const creativeDialog = $('creativeVideoConfirm');
+function creativeLink() {
+  return creationDrafts.get(activeThread())?.creative || currentTurns().at(-1)?.creative || null;
+}
+function creativeOwner() {
+  return current?.id ? 'conversation:' + current.id : selectedProjectId ? 'project:' + selectedProjectId : 'home';
+}
+function renderCreativeWorkflow() {
+  const link = creativeLink();
+  const visible = link && link.scope === creativeOwner();
+  $('creativeWorkflowCard').hidden = !visible;
+  if (!visible) return;
+  const workflow = creativeView?.workflow;
+  const ready = workflow && link.workflowId === workflow.id && link.posterHash === workflow.poster.sha256;
+  const video = workflow?.video.latest;
+  const videoReady = ready && workflow.narration.ready;
+  $('creativeWorkflowTitle').textContent = workflow?.poster.title || '读取海报…';
+  $('creativeWorkflowMeta').textContent = workflow ? '海报 v' + workflow.poster.number + ' · ' + workflow.poster.width + ' × ' + workflow.poster.height : '';
+  const labels = {completed:'已收到视频',accepted:'已收到响应',submitting:'正在提交',failed:'请求失败',unknown:'提交结果未知',canceled:'已取消'};
+  const status = !workflow ? '正在读取已采纳版本' : !ready ? '海报版本已更新，请从新预览继续' :
+    video && workflow.video.current ? labels[video.state] : '已采纳海报，等待确认视频';
+  $('creativeWorkflowStatus').textContent = status + (workflow?.narration.current ? ' · 旁白已收到' : '');
+  $('creativeWorkflowVoice').hidden = generationKind !== 'video';
+  $('creativeWorkflowVoice').disabled = !videoReady;
+  $('creativeWorkflowVoice').textContent = '制作旁白';
+  $('creativeWorkflowPoster').disabled = !ready;
+  const image = $('creativeWorkflowArt');
+  if (ready && creativeView.source) {
+    if (image.getAttribute('src') !== creativeView.source) image.src = creativeView.source;
+    image.hidden = false;
+  } else { image.hidden = true; image.removeAttribute('src'); }
+}
+async function refreshCreativeWorkflow() {
+  const token = ++creativeRevision;
+  creativeView = null;
+  renderCreativeWorkflow();
+  const link = creativeLink();
+  if (!link || link.scope !== creativeOwner()) return;
+  try {
+    const rows = await api.proof.creativeList({scopeKey:link.scope, brief:link.brief});
+    const workflow = rows.find(row => row.id === link.workflowId);
+    if (!workflow) throw Error('找不到这份已采纳海报');
+    const source = await api.proof.creativePoster({workflowId:workflow.id,scopeKey:link.scope,posterHash:workflow.poster.sha256});
+    if (token !== creativeRevision) return;
+    creativeView = {workflow,source};
+    renderCreativeWorkflow();
+  } catch (error) {
+    if (token === creativeRevision) $('creativeWorkflowStatus').textContent = errorMessage(error);
+  }
+}
+function openCreativeDraft(kind, link, prompt) {
+  setGenerationTab(kind,crypto.randomUUID());
+  generationPromptElement().value = prompt;
+  creationDrafts.set(activeThread(), {kind,creative:link});
+  saveCreationDraft();
+  updateGenerationComposer();
+  renderGenerationHistory();
+  void refreshCreativeWorkflow();
+  generationPromptElement().focus();
+}
+window.xiaoxiaoCreativeWorkflow = {activate(workflow) {
+  if (presence.isHome()) presence.showWorkspace();
+  $('openGenerationStudio').click();
+  openCreativeDraft('video', {workflowId:workflow.id,scope:workflow.scope,brief:workflow.brief,posterHash:workflow.poster.sha256,stage:'video'},
+    workflow.poster.title + '\n' + workflow.poster.body);
+}};
+window.addEventListener('xiaoxiao:view-changed', () => { if (creativeLink()) void refreshCreativeWorkflow(); });
+function reviewCreativeVideo(prompt, fields, parentId) {
+  const link = creativeLink();
+  const model = providers.find(row => row.id === fields.generationVideoModel);
+  if (!link || !model || !prompt.trim() || creativeDialog.open) return false;
+  if (creativeOwner() !== link.scope || creativeView?.workflow.poster.sha256 !== link.posterHash) {
+    $('generationStatus').textContent = '请核对海报来源后重新提交';
+    return false;
+  }
+  const workflow = creativeView.workflow;
+  const send = {...link,confirmed:true,baseUrl:model.baseUrl,model:model.model,endpoint:fields.generationVideoEndpoint || '/videos',
+    referenceField:fields.generationVideoReferenceField || 'input_reference'};
+  videoReview = {thread:activeThread(),prompt,fields,parentId,send};
+  $('creativeVideoConfirmSummary').textContent = [workflow.poster.title + ' · v' + workflow.poster.number,
+    new URL(model.baseUrl).host + ' · ' + model.model + ' · ' + send.endpoint,
+    fields.generationVideoDuration + ' 秒 · ' + fields.generationVideoAspect, prompt].join('\n');
+  $('creativeVideoConfirmCheck').checked = false;
+  $('submitCreativeVideo').disabled = true;
+  $('creativeVideoConfirmStatus').textContent = '';
+  creativeDialog.showModal();
+  $('cancelCreativeVideo').focus();
+  return false;
+}
+$('creativeVideoConfirmCheck').onchange = () => { $('submitCreativeVideo').disabled = !$('creativeVideoConfirmCheck').checked; };
+$('cancelCreativeVideo').onclick = () => creativeDialog.close();
+creativeDialog.addEventListener('close', () => {videoReview = null; generationPromptElement().focus();});
+$('creativeVideoConfirmForm').onsubmit = event => {
+  event.preventDefault();
+  if (!videoReview || !$('creativeVideoConfirmCheck').checked) return;
+  const {thread,prompt,fields,parentId,send} = videoReview;
+  if (thread !== activeThread() || send.scope !== creativeOwner() || send.posterHash !== creativeLink()?.posterHash) {
+    $('creativeVideoConfirmStatus').textContent = '海报或项目已改变，请重新打开确认窗口。'; return;
+  }
+  if (enqueueCreation(prompt,fields,parentId,null,null,null,send)) {
+    creativeDialog.close(); generationPromptElement().value = ''; saveCreationDraft(); updateGenerationComposer();
+  }
+};
+$('creativeWorkflowVoice').onclick = () => {
+  const flow = creativeView?.workflow;
+  if (!flow?.narration.ready) return;
+  const {scope,brief,workflowId,posterHash} = creativeLink();
+  openCreativeDraft('audio',{scope,brief,workflowId,posterHash,stage:'voiceover',videoRequestId:flow.video.latest.requestId},flow.poster.voice);
+};
+$('creativeWorkflowPoster').onclick = async () => {
+  if (!creativeView) return;
+  try {
+    const {source,workflow} = creativeView;
+    const saved = await api.generation.save({data:source.split(',')[1],mimeType:'image/png',filename:workflow.brief+'-v'+workflow.poster.number+'.png',kind:'image'});
+    $('creativeWorkflowStatus').textContent = saved?.verification === 'matched' ? '海报已保存并通过回读核验' : saved ? '海报已保存，内容待核验' : '已取消保存';
+  } catch(error) { $('creativeWorkflowStatus').textContent = errorMessage(error); }
+};
 
 function renderGenerationPresets() {
   const menu = $('generationPresetMenu');
@@ -477,10 +600,10 @@ function renderGenerationResult() {
     const prompt = document.createElement('p');
     prompt.className = 'creation-question';
     prompt.textContent = item.prompt;
-    if (item.excerptLabel || item.reference) {
+    if (item.excerptLabel || item.reference || item.creative) {
       const label = document.createElement('small');
       label.className = 'creation-excerpt-label';
-      label.textContent = item.reference ? '参考图 · ' + item.reference.label : item.excerptLabel;
+      label.textContent = item.creative ? (item.kind === 'video' ? '海报 → 视频' : '视频 → 旁白') + ' · ' + item.creative.posterHash.slice(0,12) : item.reference ? '参考图 · ' + item.reference.label : item.excerptLabel;
       prompt.prepend(label);
     }
     const preview = document.createElement('div');
@@ -1051,7 +1174,7 @@ function endCreationEdit() {
 }
 $('cancelCreationEdit').onclick = endCreationEdit;
 
-function enqueueCreation(prompt, fields, parentId, excerptLabel, reference, priorDestination) {
+function enqueueCreation(prompt, fields, parentId, excerptLabel, reference, priorDestination, creative) {
   let input;
   try { input = generationInput(generationKind, fields, prompt.trim()); }
   catch (error) { $('generationStatus').textContent = errorMessage(error); return false; }
@@ -1078,7 +1201,16 @@ function enqueueCreation(prompt, fields, parentId, excerptLabel, reference, prio
     input.editEndpoint = fields.generationImageEditEndpoint;
     input.destination = destination;
   }
-  const item = { id: crypto.randomUUID(), threadId: activeThread(), parentId, kind: input.kind,
+  const link = creativeLink();
+  if (link && !creative) {
+    if (generationKind === 'video') return reviewCreativeVideo(input.prompt,fields,parentId);
+    if (link.scope !== creativeOwner() || !creativeView?.workflow.narration.ready) {
+      $('generationStatus').textContent = '请重新核对旁白来源与视频节点'; return false;
+    }
+    creative = link;
+  }
+  if (creative) input.creative = creative;
+  const item = { id: crypto.randomUUID(), threadId: activeThread(), parentId, kind: input.kind, ...(input.creative && {creative:{...input.creative}}),
     modelLabel: providers.find(p => p.id === input.providerId)?.model, prompt: input.prompt, fields, route: mediaRoute(input.kind, fields, reference), ...(reference && {reference, destination}), ...(excerptLabel && {excerptLabel}), ...(['image','video'].includes(input.kind) && { tracksSubmission: true }), state: 'queued',
     createdAt: Math.max(Date.now(), (generationHistory[0]?.createdAt || 0) + 1) };
   generationHistory.unshift(item);
@@ -1108,7 +1240,7 @@ function resumeRemoteCreation(item, cancelRemote = false) {
   if (cancelRemote && !window.confirm('向原服务发送取消请求？已发生的费用以服务商记录为准。')) return;
   const modelKey = item.kind === 'image' ? 'generationImageModel' : 'generationVideoModel';
   generationQueue.push({ queuedTick:performance.now(), input: { kind: item.kind, providerId: item.fields[modelKey],
-    resume: !cancelRemote, cancelRemote }, item });
+    resume: !cancelRemote, cancelRemote, ...(item.creative && {creative:item.creative}) }, item });
   void processCreationQueue();
 }
 function repeatCreation(item) {
@@ -1186,6 +1318,7 @@ async function finishCreation(item, state, status, result) {
     $('generationStatus').textContent = item.kind === 'image' && state === 'failed' ? '' : item.status;
     renderGenerationResult();
   }
+  if (item.creative && creativeLink()?.workflowId === item.creative.workflowId) void refreshCreativeWorkflow();
 }
 
 async function processCreationQueue() {
@@ -1223,7 +1356,7 @@ async function processCreationQueue() {
       if (!input.reference?.data) throw Error('参考图已丢失，请重新选择原图。');
       if (job.cancelled) throw Error('已停止本机等待');
     }
-    const result = await api.generation.run({ ...input, prompt: item.reference ? item.prompt : contextualPrompt(item), requestId: item.id });
+    const result = await api.generation.run({ ...input, prompt: item.reference || item.creative ? item.prompt : contextualPrompt(item), requestId: item.id });
     if (input.cancelRemote) {
       if (result.canceled) item.receipt = 'canceled';
       await finishCreation(item, 'stopped', result.canceled ? mediaRecoveryText(item) :

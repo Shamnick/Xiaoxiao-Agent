@@ -733,6 +733,7 @@
             </div>
             <div class="generation-stage-footer"><span id="generationResultInfo">尚未生成作品</span><span class="generation-stage-shortcuts"><kbd id="generationKeyHint">Ctrl ↵</kbd> 生成</span></div>
           </section>
+        <section id="creativeWorkflowCard" class="creative-workflow-card" hidden aria-label="跨媒体创作流程"><div class="creative-workflow-art-wrap"><img id="creativeWorkflowArt" alt="" hidden></div><div class="creative-workflow-content"><div class="creative-workflow-heading"><span class="ui-icon i-sparkles" aria-hidden="true"></span><div><strong id="creativeWorkflowTitle">已采纳海报</strong><small id="creativeWorkflowMeta"></small></div></div><p id="creativeWorkflowStatus" role="status"></p><div class="creative-workflow-actions"><button id="creativeWorkflowVoice" class="quiet" type="button" disabled>视频完成后生成旁白</button><button id="creativeWorkflowPoster" class="quiet" type="button">单独保存海报</button></div></div></section>
         <form id="generationComposer" class="generation-composer">
           <div id="generationReferenceBar" class="generation-reference-bar" hidden><span class="ui-icon i-image" aria-hidden="true"></span><span id="generationReferenceLabel"></span><button id="removeGenerationReference" type="button" class="quiet" aria-label="移除参考图">移除</button></div>
           <input id="generationReferenceFile" type="file" accept="image/png,image/jpeg,image/webp" hidden>
@@ -769,7 +770,7 @@
                 <label>音频提示<select id="generationVideoAudio"><option value="auto">自动</option><option value="on">开启</option><option value="off">关闭</option></select></label>
                 <label class="generation-span generation-muted-field">接口路径<input id="generationVideoEndpoint" value="/videos" spellcheck="false"></label>
                 <label class="generation-span">排除内容<textarea id="generationVideoNegative" rows="2" maxlength="2000" placeholder="可选，例如：跳帧、抖动、字幕…"></textarea></label>
-                <details class="generation-advanced generation-span"><summary>任务与高级参数</summary><input id="generationVideoPollEndpoint" aria-label="视频任务查询路径" placeholder="任务查询路径，例如 /videos/{id}" spellcheck="false"><input id="generationVideoContentEndpoint" aria-label="视频下载路径" placeholder="视频下载路径，例如 /videos/{id}/content" spellcheck="false"><input id="generationVideoCancelEndpoint" aria-label="视频取消路径（POST）" placeholder="取消路径（可选 POST），例如 /videos/{id}/cancel" spellcheck="false"><textarea id="generationVideoOptions" aria-label="高级 JSON 参数" rows="3" spellcheck="false" placeholder='{"seed":42}'></textarea></details>
+                <details class="generation-advanced generation-span"><summary>任务与高级参数</summary><label class="generation-span">首帧图片字段<input id="generationVideoReferenceField" value="input_reference" spellcheck="false" aria-describedby="generationVideoReferenceHelp"></label><small id="generationVideoReferenceHelp" class="generation-span spec-note">常见视频服务使用 input_reference；请按当前模型文档修改。仅跨媒体流程提交海报参考图。</small><input id="generationVideoPollEndpoint" aria-label="视频任务查询路径" placeholder="任务查询路径，例如 /videos/{id}" spellcheck="false"><input id="generationVideoContentEndpoint" aria-label="视频下载路径" placeholder="视频下载路径，例如 /videos/{id}/content" spellcheck="false"><input id="generationVideoCancelEndpoint" aria-label="视频取消路径（POST）" placeholder="取消路径（可选 POST），例如 /videos/{id}/cancel" spellcheck="false"><textarea id="generationVideoOptions" aria-label="高级 JSON 参数" rows="3" spellcheck="false" placeholder='{"seed":42}'></textarea></details>
               </div>
             </section>
             <section id="generationPanelAudio" class="generation-panel" role="tabpanel" aria-labelledby="generationTabAudio" hidden>
@@ -838,8 +839,9 @@
     <header class="proof-bar"><div><h2 id="proofDeliveryHeading">海报预览</h2><p id="proofDeliveryMeta"></p></div>
       <button type="button" id="proofDeliveryClose" class="icon-button" aria-label="返回改稿"><span class="ui-icon i-close" aria-hidden="true"></span></button></header>
     <div class="proof-output"><img id="proofDeliveryImage" alt="海报导出预览"></div>
-    <footer><span id="proofDeliveryStatus" role="status"></span><button type="button" class="primary" id="proofSavePng">保存 PNG</button></footer>
+    <footer><span id="proofDeliveryStatus" role="status"></span><button type="button" id="proofAdoptPoster" class="quiet" disabled>采纳并制作视频</button><button type="button" class="primary" id="proofSavePng">保存 PNG</button></footer>
   </dialog>
+  <dialog id="creativeVideoConfirm" class="small-dialog" aria-labelledby="creativeVideoConfirmTitle"><form id="creativeVideoConfirmForm" class="editor-discard-content"><h2 id="creativeVideoConfirmTitle">确认提交视频任务</h2><p id="creativeVideoConfirmSummary"></p><p class="muted">将向所选视频服务提交一项可能收费的任务。海报将作为首帧参考图发送；费用、排队与生成时长以服务商为准。</p><label class="creative-confirm-check"><input id="creativeVideoConfirmCheck" type="checkbox">我已确认模型、提示词和可能产生的费用</label><p id="creativeVideoConfirmStatus" class="settings-status" role="status"></p><div class="dialog-actions"><button id="cancelCreativeVideo" class="quiet" type="button">再检查一下</button><button id="submitCreativeVideo" class="primary" type="submit" disabled>确认并提交</button></div></form></dialog>
   <dialog id="creationSettingsDialog" class="creation-settings-dialog" aria-labelledby="creationInspectorTitle">
     <form method="dialog" class="dialog-actions"><button autofocus class="primary">完成</button></form>
   </dialog>
