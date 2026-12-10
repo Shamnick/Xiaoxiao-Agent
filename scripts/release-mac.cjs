@@ -58,30 +58,35 @@ function verifyContainer(dmg, team, run = tool) {
   run('/usr/sbin/spctl', ['--assess','--type','open','--context','context:primary-signature',dmg]);
 }
 
-async function inspectDiskImage(dmg, team) {
+async function withMountedApp(dmg, inspect) {
   const mount = await fs.mkdtemp(path.join(os.tmpdir(), 'xiaoxiao-release-'));
   try {
     tool('/usr/bin/hdiutil', ['attach', '-readonly', '-nobrowse', '-mountpoint', mount, dmg]);
     try {
-      const app = path.join(mount, appName + '.app');
-      verifySignature(app, team, true);
-      tool('/usr/sbin/spctl', ['--assess', '--type', 'execute', app]);
-      const actualVersion = tool('/usr/bin/plutil', ['-extract', 'CFBundleShortVersionString', 'raw',
-        path.join(app, 'Contents/Info.plist')], true).trim();
-      if (actualVersion !== version) throw Error('安装包版本与验收源码不一致');
-      tool('/usr/bin/swift', [path.join(root,'scripts/check-mac-window.swift'), app]);
-      const env = { ...process.env, XIAOXIAO_SMOKE_EXECUTABLE: path.join(app, 'Contents', 'MacOS', appName) };
-      delete env.XIAOXIAO_SMOKE_QA_DIR;
-      for (const suite of ['generation-smoke.cjs', 'proof-studio-smoke.cjs']) {
-        execFileSync(process.execPath, [path.join(root, 'scripts', suite)], { cwd:root, env, stdio:'inherit' });
-      }
+      return await inspect(path.join(mount, appName + '.app'));
     } finally {
       tool('/usr/bin/hdiutil', ['detach', mount]);
     }
   } finally {
-    // Only remove the empty mountpoint. Never recurse into a mounted volume.
-    await fs.rmdir(mount).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    // Never recursively remove a mounted filesystem after a detach failure.
+    await fs.rmdir(mount);
   }
+}
+
+async function inspectDiskImage(dmg, team) {
+  await withMountedApp(dmg, async app => {
+    verifySignature(app, team, true);
+    tool('/usr/sbin/spctl', ['--assess', '--type', 'execute', app]);
+    const actualVersion = tool('/usr/bin/plutil', ['-extract', 'CFBundleShortVersionString', 'raw',
+      path.join(app, 'Contents/Info.plist')], true).trim();
+    if (actualVersion !== version) throw Error('安装包版本与验收源码不一致');
+    tool('/usr/bin/swift', [path.join(root,'scripts/check-mac-window.swift'), app]);
+    const env = { ...process.env, XIAOXIAO_SMOKE_EXECUTABLE: path.join(app, 'Contents', 'MacOS', appName) };
+    delete env.XIAOXIAO_SMOKE_QA_DIR;
+    for (const suite of ['generation-smoke.cjs', 'proof-studio-smoke.cjs']) {
+      execFileSync(process.execPath, [path.join(root, 'scripts', suite)], { cwd:root, env, stdio:'inherit' });
+    }
+  });
 }
 
 function releaseConfig(signer, out) {
@@ -98,7 +103,7 @@ async function sha256(file) {
   return hash.digest('hex');
 }
 
-async function verifyReceivedImage(file, team, expectedHash, run = tool, inspect = inspectDiskImage) {
+async function withReceivedCopy(file, expectedHash, inspect) {
   if (expectedHash !== undefined && !/^[a-f0-9]{64}$/i.test(expectedHash)) throw Error('SHA-256 格式无效');
   const staging = await fs.mkdtemp(path.join(os.tmpdir(), 'xiaoxiao-received-'));
   const copy = path.join(staging, 'candidate.dmg');
@@ -106,12 +111,18 @@ async function verifyReceivedImage(file, team, expectedHash, run = tool, inspect
     await fs.copyFile(file, copy);
     const actualHash = await sha256(copy);
     if (expectedHash !== undefined && actualHash !== expectedHash.toLowerCase()) throw Error('收到的 DMG 与发布摘要不符');
-    verifyContainer(copy, team, run);
-    await inspect(copy, team);
+    await inspect(copy);
     return actualHash;
   } finally {
     await fs.rm(staging, {recursive:true, force:true});
   }
+}
+
+async function verifyReceivedImage(file, team, expectedHash, run = tool, inspect = inspectDiskImage) {
+  return withReceivedCopy(file, expectedHash, async copy => {
+    verifyContainer(copy, team, run);
+    await inspect(copy, team);
+  });
 }
 
 async function main(args) {
@@ -143,5 +154,5 @@ async function main(args) {
   }
 }
 
-module.exports = {selectSigner, verifySignature, certifyImage, releaseConfig, verifyReceivedImage};
+module.exports = {selectSigner, verifySignature, certifyImage, releaseConfig, verifyReceivedImage, withMountedApp, withReceivedCopy};
 if (require.main === module) main(process.argv.slice(2)).catch(error => {console.error(error.message); process.exitCode = 1;});

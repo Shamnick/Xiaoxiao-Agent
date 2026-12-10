@@ -15,8 +15,8 @@ const oldExe = process.env.XIAOXIAO_OLD_EXECUTABLE;
 const newExe = process.env.XIAOXIAO_SMOKE_EXECUTABLE;
 const qa = process.env.XIAOXIAO_SMOKE_QA_DIR;
 
-async function run() {
-  assert(oldExe && newExe && oldExe !== newExe, 'Set both executable paths to different packaged builds');
+async function run(previous = oldExe, current = newExe, activate = source => source) {
+  assert(previous && current && previous !== current, 'Set both executable paths to different packaged builds');
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'xiaoxiao-upgrade-'));
   const profile = path.join(root, 'profile');
   const backup = path.join(root, 'backup');
@@ -33,10 +33,12 @@ async function run() {
     if (req.method === 'POST' && req.url === '/v1/chat/completions') return res.end(JSON.stringify({choices:[{message:{role:'assistant',content:upgradedImage ? newReply : '工作坊改到周五。'},finish_reason:'stop'}]}));
     res.writeHead(404).end();
   });
-  async function launch(executablePath, dir) {
+  async function launch(source, dir) {
+    const executablePath = await activate(source);
     app = await electron.launch({executablePath,args:[],env:{...process.env,XIAOXIAO_SMOKE_DIR:dir}});
-    const info = await app.evaluate(({app})=>({version:app.getVersion(),dir:app.getPath('userData')}));
+    const info = await app.evaluate(({app})=>({version:app.getVersion(),dir:app.getPath('userData'),exe:app.getPath('exe')}));
     assert.equal(info.dir, dir);
+    assert.equal(await fs.realpath(info.exe),await fs.realpath(executablePath));
     page = await app.firstWindow();
     page.setDefaultTimeout(12000);
     await enter(page);
@@ -46,7 +48,7 @@ async function run() {
   try {
     server.listen(0, '127.0.0.1');
     await once(server,'listening');
-    const from = await launch(oldExe,profile);
+    const from = await launch(previous,profile);
     const baseUrl = 'http://127.0.0.1:' + server.address().port + '/v1';
     const ids = await page.evaluate(async baseUrl => {
       const providerId = await nova.providers.save({name:'升级验证',kind:'openai-compatible',baseUrl,model:'fixture',stream:false});
@@ -72,7 +74,7 @@ async function run() {
     assert.equal(before,2);
     async function verify(dir) {
       const requestsBeforeOpen = requests;
-      const version = await launch(newExe,dir);
+      const version = await launch(current,dir);
       assert.notEqual(version,from);
       const result = await page.evaluate(async ids => {
         const c = (await nova.conversations.list()).find(row=>row.id===ids.conversationId);
@@ -97,7 +99,7 @@ async function run() {
       return version;
     }
     const to = await verify(profile);
-    await launch(newExe,profile);
+    await launch(current,profile);
     upgradedImage = await page.evaluate(() => {
       const canvas = document.createElement('canvas');
       canvas.width = 2;
@@ -127,7 +129,7 @@ async function run() {
     await close();
     const expectedRequests = before + 2;
     assert.equal(requests, expectedRequests);
-    for (const [executable, version] of [[oldExe,from], [newExe,to]]) {
+    for (const [executable, version] of [[previous,from], [current,to]]) {
       assert.equal(await launch(executable, profile), version);
       await page.locator(`#history [data-session="${newId}"] .session-link`).click();
       await page.locator('#chat .assistant').getByText(newReply, {exact:true}).waitFor();
@@ -161,8 +163,10 @@ async function run() {
       await fs.writeFile(path.join(qa,'upgrade-'+from+'-to-'+to+'.json'),JSON.stringify(report,null,2));
     }
     console.log('PASS',report);
+    return report;
   } finally {
     try { await close(); } finally { server.closeAllConnections(); server.close(); await fs.rm(root,{recursive:true,force:true}); }
   }
 }
-run().catch(error=>{console.error(error);process.exitCode=1;});
+module.exports = {run};
+if (require.main === module) run().catch(error=>{console.error(error);process.exitCode=1;});

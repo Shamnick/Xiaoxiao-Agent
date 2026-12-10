@@ -1,6 +1,7 @@
 """Install or roll back a verified Xiaoxiao application bundle on macOS."""
 import argparse
 import ctypes
+import json
 import fcntl
 import os
 from pathlib import Path
@@ -73,13 +74,18 @@ def install(source, directory, team, checkpoint=lambda phase: None):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('bundle', type=Path)
+    parser.add_argument('--directory', type=Path, default=Path('/Applications'), help='existing destination directory')
+    parser.add_argument('--json', action='store_true', help='print the installed version and preserved bundle as JSON')
     auth = parser.add_mutually_exclusive_group(required=True)
     auth.add_argument('--local', action='store_true', help='install a locally built ad-hoc signed bundle')
     auth.add_argument('--team', help='expected Developer ID team of a distributed build')
     args = parser.parse_args()
     if sys.platform != 'darwin':
         parser.error('需要 macOS')
-    version, backup = install(args.bundle, Path('/Applications'), args.team)
+    version, backup = install(args.bundle, args.directory.resolve(), args.team)
+    if args.json:
+        print(json.dumps({'version': version, 'backup': str(backup) if backup else None}))
+        sys.exit(0)
     print('已安装', version)
     if backup:
         print('之前的应用版本', backup)

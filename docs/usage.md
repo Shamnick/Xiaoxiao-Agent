@@ -267,6 +267,14 @@ npm run release:mac -- --verify-dmg "$XIAOXIAO_RECEIVED_DMG" "$XIAOXIAO_RELEASE_
 
 发布方的终端会列出最终 DMG 的 SHA-256。如已收到该摘要，可将其作为最后一个参数一起核对。接收端验证临时副本的签名、票据和 Gatekeeper 评估，再只读挂载，通过 Launch Services 启动目标版本，并在隔离资料中运行创作回归。命令成功后显示实际摘要。干净设备上的首次安装、升级及回滚结果按该设备单独记录。
 
+要验证用户升级后还能打开自己的作品，请在独立 Apple Silicon Mac 上准备同一发布团队的两个正式 DMG，使用与新版一致的源码。把旧版与新版的路径分别赋给 `XIAOXIAO_PREVIOUS_DMG` 和 `XIAOXIAO_RECEIVED_DMG`，然后运行下面的命令。若持有发布方提供的两个 SHA-256，可按先旧后新的顺序追加到命令末尾。
+
+~~~bash
+node scripts/received-upgrade-smoke.cjs --team "$XIAOXIAO_RELEASE_TEAM" "$XIAOXIAO_PREVIOUS_DMG" "$XIAOXIAO_RECEIVED_DMG"
+~~~
+
+验证器逐份核对 DMG 的发布团队、公证票据和 Gatekeeper 评估，从只读卷复制并校验应用，随后卸载镜像。它在同一个临时安装路径完成首次安装、升级、从安装器保留的备份回滚和再次升级，用隔离资料核对会话、模型配置、未发送草稿和导出作品。报告给出两份镜像的实际 SHA-256、每次安装的来源及重复请求次数。交换前后强退和可见窗口也须通过。已有本机试用包时可用 `--local` 替代 `--team TEAM` 复验安装与恢复，报告会标记为 `local-trial`。
+
 ## 验证
 
 在装有本项目依赖的 Mac 上，运行 `npm run test:installed:mac` 可验收「应用程序」中的 Xiaoxiao Agent。请使用与安装版同版本的源码。测试会创建临时用户目录，核对运行中的版本、可执行文件和数据路径，操作首页、打开改稿窗口并生成语音，最后将导出的 WAV 片段与播放器中的音频逐字节比较。命令返回成功才算通过本项验收。
@@ -289,4 +297,4 @@ npm run test:desktop
 
 在两份本机包上运行中断测试，可将它们的路径传给 `python3 scripts/install-recovery-smoke.py`。测试在临时目录中终止安装进程，分别检查交换前后的版本、签名和回滚结果。安装版工作区的数据迁移回归使用 `scripts/upgrade-recovery-smoke.cjs`，通过 `XIAOXIAO_OLD_EXECUTABLE` 和 `XIAOXIAO_SMOKE_EXECUTABLE` 指定旧、新版本的可执行文件。
 
-在 GitHub Actions 中手动运行 **Mac trial installation and recovery**，填写同一仓库中上一发行版本的完整提交 SHA。任务在独立 Apple Silicon macOS 环境构建两个本地试用版本，首次安装当前版本，检查可见窗口、PDF 交付和项目隔离，然后核对升级中断及回滚后的资料。0.6.34 至 0.6.35 已通过这项验收。正式 DMG 的签名和公证按上文的接收端命令另验。[运行记录](https://github.com/Shamnick/Xiaoxiao-Agent/actions/runs/48486583082)
+在 GitHub Actions 中手动运行 **Mac trial installation and recovery**，填写同一仓库中上一发行版本的完整提交 SHA。任务在独立 Apple Silicon Mac 上构建两个试用 DMG，从当前镜像首次安装到 `/Applications`，卸载镜像后核对窗口、PDF 交付和项目隔离。随后用两个镜像在同一临时路径执行升级、中断和回滚。通过后可从该次运行下载 `trial-dmg-upgrade` 报告。

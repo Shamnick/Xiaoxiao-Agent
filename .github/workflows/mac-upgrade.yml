@@ -32,12 +32,21 @@ jobs:
           mkdir "$RUNNER_TEMP/previous"
           git archive "$PREVIOUS_COMMIT" | tar -x -C "$RUNNER_TEMP/previous"
           for tree in "$RUNNER_TEMP/previous" "$GITHUB_WORKSPACE"; do
-            (cd "$tree" && npm ci --ignore-scripts && node node_modules/electron/install.js && npm run pack)
+            (cd "$tree" && npm ci --ignore-scripts && node node_modules/electron/install.js && npm run dist:mac)
           done
-      - name: Install the trial bundle and launch a visible window
+      - name: Install from the trial DMG and launch a visible window
+        shell: bash
         run: |
           test ! -e '/Applications/Xiaoxiao Agent.app'
-          python3 scripts/install-mac.py 'dist/mac-arm64/Xiaoxiao Agent.app' --local
+          mount=$(mktemp -d "$RUNNER_TEMP/mount.XXXXXX")
+          images=(dist/*.dmg)
+          test "${#images[@]}" -eq 1
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "${images[0]}"
+          trap 'hdiutil detach "$mount"' EXIT
+          python3 scripts/install-mac.py "$mount/Xiaoxiao Agent.app" --local
+          hdiutil detach "$mount"
+          trap - EXIT
+          rmdir "$mount" 2>/dev/null || test ! -e "$mount"
           swift scripts/check-mac-window.swift '/Applications/Xiaoxiao Agent.app'
       - name: Generate and open PDFs with the installed app and a loopback service
         run: node scripts/phase-two-model-qa.cjs
@@ -45,11 +54,13 @@ jobs:
         env:
           XIAOXIAO_SMOKE_EXECUTABLE: /Applications/Xiaoxiao Agent.app/Contents/MacOS/Xiaoxiao Agent
         run: node scripts/project-policy-smoke.cjs
-      - name: Interrupt installation and verify user data across rollback
+      - name: Install, upgrade, roll back and interrupt installation from the two DMGs
+        env:
+          XIAOXIAO_SMOKE_QA_DIR: ${{ runner.temp }}/upgrade-qa
         run: |
-          previous="$RUNNER_TEMP/previous/dist/mac-arm64/Xiaoxiao Agent.app"
-          installed='/Applications/Xiaoxiao Agent.app'
-          python3 scripts/install-recovery-smoke.py "$previous" "$installed"
-          export XIAOXIAO_OLD_EXECUTABLE="$previous/Contents/MacOS/Xiaoxiao Agent"
-          export XIAOXIAO_SMOKE_EXECUTABLE="$installed/Contents/MacOS/Xiaoxiao Agent"
-          node scripts/upgrade-recovery-smoke.cjs
+          node scripts/received-upgrade-smoke.cjs --local "$RUNNER_TEMP/previous/dist/"*.dmg dist/*.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trial-dmg-upgrade
+          path: ${{ runner.temp }}/upgrade-qa/received-upgrade.json
+          if-no-files-found: error
