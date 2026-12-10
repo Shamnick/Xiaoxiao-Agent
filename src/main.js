@@ -163,7 +163,8 @@ function notify(run, event) {
   }
 }
 function sendToWindow(channel, payload) {
-  const contents = mainWindow?.webContents;
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const contents = mainWindow.webContents;
   if (contents && !contents.isDestroyed() && contents.getURL() === pageUrl) contents.send(channel, payload);
 }
 
@@ -213,10 +214,42 @@ function withBudget(p, id, scopes=['']) {
     Budget.reserve(store, identity, operation);
   }};
 }
-function provider(id,scopes=['']){
-  const row=providerChoices().find(x=>x.id===id);
-  if(!row)throw Error('请先选择模型');
-  const p=config(row); if(row.apiKey){if(!row.encrypted)throw Error('检测到旧版未加密配置，请重新保存 API Key');p.key=unseal(row.apiKey);}return withBudget(p, id, scopes);
+function providerRow(id) {
+  const row = providerChoices().find(item => item.id === id);
+  if (!row) throw Error('请先选择模型');
+  if (row.apiKey && !row.encrypted) throw Error('检测到旧版未加密配置，请重新保存 API Key');
+  return row;
+}
+function provider(id, scopes = ['']) {
+  const row = providerRow(id);
+  const p = config(row);
+  if (row.apiKey) p.key = unseal(row.apiKey);
+  return withBudget(p, id, scopes);
+}
+async function unlockChatKey(row, signal) {
+  signal.throwIfAborted();
+  const stopped = Promise.withResolvers();
+  const stop = () => stopped.reject(signal.reason);
+  signal.addEventListener('abort', stop, { once:true });
+  const unlock = async () => {
+    if (!await safeStorage.isAsyncEncryptionAvailable() ||
+        (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text')) {
+      throw Error('系统加密存储不可用，请解锁后重试');
+    }
+    signal.throwIfAborted();
+    const { result } = await safeStorage.decryptStringAsync(Buffer.from(row.apiKey, 'base64'));
+    signal.throwIfAborted();
+    if (!result) throw Error('连接密钥为空');
+    return result;
+  };
+  try {
+    return await Promise.race([unlock(), stopped.promise]);
+  } catch {
+    signal.throwIfAborted();
+    throw Error('读取模型密钥失败，请检查系统密钥授权后重试');
+  } finally {
+    signal.removeEventListener('abort', stop);
+  }
 }
 const all=()=>store.read('conversations',[]);
 function conversation(id){const c=all().find(c=>c.id===id);if(!c)throw Error('会话不存在');return c;}
@@ -299,9 +332,8 @@ handle('providers:imageSpec', async (_, id) => {
   }
 });
 handle('providers:capabilityEvidence', (_, { id, operation }) => {
-  const p = provider(id);
-  const row = providerChoices().find(item => item.id === id);
-  const connection = { id: row.connectionId || row.id, kind: p.kind, baseUrl: p.baseUrl, model: p.model };
+  const row = providerRow(id);
+  const connection = { id: row.connectionId || row.id, ...config(row) };
   return capabilityEvidence(connection, operation);
 });
 handle('providers:test', async (_, input) => {
@@ -1202,7 +1234,8 @@ async function runConversation(sender, { conversationId, text, attachmentId, att
   if (mask(text) !== text) throw Error('请在输入框的「＋ → 接口检测」中使用临时密钥');
   const c = conversation(conversationId);
   if (!Array.isArray(media) || media.length > 8) throw Error('图像附件数量无效');
-  const p = provider(c.providerId,[c.projectId || '']);
+  const selectedRow = providerRow(c.providerId);
+  const p = withBudget(config(selectedRow), c.providerId, [c.projectId || '']);
   checkModel({...p,id:c.providerId},[c.projectId || ''],false);
   if (media.length) visualContent(p, text, media);
   const scheduled = Boolean(c.scheduleId);
@@ -1319,6 +1352,17 @@ async function runConversation(sender, { conversationId, text, attachmentId, att
       emit(event.type === 'tool' ? {
         type: 'tool', journal: c.pendingRun.tools
       } : event);
+    }
+    if (selectedRow.apiKey) {
+      onEvent({type:'status', text:'正在读取系统保存的模型密钥'});
+      p.key = await unlockChatKey(selectedRow, signal);
+      signal.throwIfAborted();
+      const current = providerRow(c.providerId);
+      if (current.apiKey !== selectedRow.apiKey || current.baseUrl !== selectedRow.baseUrl ||
+          current.kind !== selectedRow.kind || current.model !== selectedRow.model) {
+        throw Error('读取密钥期间模型连接已更改，请重新发送');
+      }
+      checkModel({...p,id:c.providerId},[c.projectId || ''],false);
     }
     const tools = [];
     const initialPolicy = policyFor(c.projectId);
@@ -1510,7 +1554,7 @@ function startSchedule(schedule, consumeDue = false) {
   if (active.size >= MAX_ACTIVE) throw Error('并行任务已满，请稍后再试');
   const scope = schedule.projectId ? project(schedule.projectId) : null;
   if (workspaceBusy(workspaceFor({ agent: true }, scope))) throw Error('工作目录正在使用，请稍后再试');
-  provider(schedule.providerId);
+  providerRow(schedule.providerId);
   const c = createConversation({ title: schedule.title, projectId: schedule.projectId, providerId: schedule.providerId, scheduleId: schedule.id });
   schedules.begin(schedule.id, c.id, consumeDue);
   const finish = failure => { schedules.finish(schedule.id, c.id, failure); scheduleChanged(); };
@@ -1570,12 +1614,13 @@ function createWindow(){
   win.webContents.on('render-process-gone', () => { terminals.closeOwner(id); codeRequests.get(id)?.controller.abort(); });
   mainWindow = win;
   win.on('closed', () => {
+    if (mainWindow === win) mainWindow = null;
     for (const run of active.values()) {
       if (run.senderId === id && run.interaction?.kind === 'approval') {
         run.controller.abort(Object.assign(new Error('确认窗口关闭，待执行操作已取消。'), { code: 'APPROVAL_WINDOW_CLOSED' }));
       }
     }
-    proofRequests.get(id)?.abort(); attachments.delete(id); searches.get(id)?.abort(); codeRequests.get(id)?.controller.abort(); mediaRequests.get(id)?.controller.abort(); generationRequests.get(id)?.controller.abort(); terminals.closeOwner(id); if (mainWindow === win) mainWindow = null;
+    proofRequests.get(id)?.abort(); attachments.delete(id); searches.get(id)?.abort(); codeRequests.get(id)?.controller.abort(); mediaRequests.get(id)?.controller.abort(); generationRequests.get(id)?.controller.abort(); terminals.closeOwner(id);
   });
   win.loadFile(page);
   return win;

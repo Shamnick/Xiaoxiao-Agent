@@ -116,19 +116,24 @@ async function main() {
       win.on('close', () => trace.push({ type: 'close', webContentsId }));
       win.on('closed', () => trace.push({ type: 'closed', webContentsId }));
     });
-    // Exercise the exact BrowserWindow closed listener directly. A native
-    // beforeunload confirmation is synchronous and cannot be automated by the
-    // Playwright Electron harness, so destroy the test window after the callback.
-    await app.evaluate(({ BrowserWindow }) => {
+    // Drive a single native close. If the renderer asks about an unsaved
+    // draft, select the same discard choice a user would make.
+    await app.evaluate(({ BrowserWindow, dialog }) => {
       const win = BrowserWindow.getAllWindows()[0];
-      win.emit('close');
-      win.emit('closed');
-      win.destroy();
+      dialog.showMessageBoxSync = (_, options) => {
+        if (options.buttons?.[1] !== '放弃修改') throw Error('Unexpected close dialog');
+        return 1;
+      };
+      win.close();
     });
+    const closeDeadline = Date.now() + 10000;
+    while (!await app.evaluate(() => globalThis.__approvalCloseTrace.some(row => row.type === 'closed'))) {
+      if (Date.now() >= closeDeadline) throw Error('native close did not finish');
+      await new Promise(resolve => setTimeout(resolve, 40));
+    }
     const closeTrace = await app.evaluate(() => globalThis.__approvalCloseTrace);
     assert(closeTrace.some(event => event.type === 'close'), 'Electron close event must be observed');
     assert(closeTrace.some(event => event.type === 'closed'), `Electron closed listener must be observed: ${JSON.stringify(closeTrace)}`);
-    assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 0, 'the Electron test window must be destroyed');
     assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 0, 'the Electron window must actually be closed');
     await assert.rejects(fs.stat(path.join(workspaceA, 'window-close.txt')), { code: 'ENOENT' });
     const deadline = Date.now() + 10000;

@@ -64,3 +64,47 @@ test('preserves compatible reasoning and Gemini tool signatures in followup',asy
   assert.equal(followup[1].reasoning_content,'private provider reasoning');
   assert.equal(followup[1].tool_calls[0].extra_content.google.thought_signature,'fixture-signature');
 });
+
+for (const kind of ['openai-compatible', 'anthropic']) {
+  test(kind + ' finishes at the protocol terminator while HTTP stays open', async () => {
+    let canceled = false;
+    const frames = kind === 'anthropic' ? [
+      {type:'content_block_start', index:0, content_block:{type:'text', text:'完成'}},
+      {type:'message_delta', delta:{stop_reason:'end_turn'}, usage:{output_tokens:4}},
+      {type:'message_stop'}
+    ] : [
+      {choices:[{delta:{content:'完成'}, finish_reason:'stop'}]},
+      {choices:[], usage:{completion_tokens:4}},
+      '[DONE]'
+    ];
+    const metrics = [];
+    const stream = new ReadableStream({
+      start(controller) {
+        for (const frame of frames) {
+          const line = 'data: ' + (typeof frame === 'string' ? frame : JSON.stringify(frame)) + '\r\n\r\n';
+          controller.enqueue(Buffer.from(line));
+        }
+        this.timer = setTimeout(() => controller.error(Error('waited for transport EOF')), 650);
+      },
+      cancel() { clearTimeout(this.timer); canceled = true; }
+    });
+    const answer = await runAgent(p(kind), [{role:'user', content:'hi'}], {
+      request:async () => new Response(stream, {headers:{'content-type':'text/event-stream'}}),
+      onMetric:event => metrics.push(event)
+    });
+    assert.equal(answer, '完成');
+    assert.equal(canceled, true);
+    assert(metrics.some(event => event.kind === 'usage' && event.complete && event.usage.output === 4));
+  });
+}
+
+test('a DONE marker alone cannot authorize a partial tool call', async () => {
+  let invoked = false;
+  const fragment = {choices:[{delta:{tool_calls:[{index:0,id:'1',function:{name:'save_artifact',arguments:'{}'}}]}}]};
+  const body = 'data: '+JSON.stringify(fragment)+'\n\ndata: [DONE]\n\n';
+  await assert.rejects(runAgent(p('openai-compatible'), [{role:'user',content:'save'}], {
+    tools:[{name:'save_artifact', parameters:{type:'object'}, execute:()=>{invoked=true;}}],
+    request:async()=>new Response(body,{headers:{'content-type':'text/event-stream'}})
+  }), /中途断开/);
+  assert.equal(invoked,false);
+});

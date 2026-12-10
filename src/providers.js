@@ -33,7 +33,8 @@ async function* events(response) {
       while((split=buffer.indexOf('\n\n'))>=0) {
         const block=buffer.slice(0,split); buffer=buffer.slice(split+2);
         const data=block.split('\n').filter(x=>x.startsWith('data:')).map(x=>x.slice(5).trimStart()).join('\n');
-        if(!data || data==='[DONE]') continue;
+        if (data === '[DONE]') return;
+        if (!data) continue;
         let parsed; try{parsed=JSON.parse(data);}catch{throw Error('流式响应格式无效');}
         yield parsed;
       }
@@ -161,7 +162,10 @@ async function readCompletion(response, claude, stream, onText, onStatus, record
           if(event.delta.type==='signature_delta')b.signature=(b.signature||'')+event.delta.signature;
         }
         if(event.type==='message_delta' && event.delta?.stop_reason)finishReason=event.delta.stop_reason;
-        if(event.type==='message_stop')completed=true;
+        if (event.type === 'message_stop') {
+          completed = true;
+          break;
+        }
       }else{
         const choice=event.choices?.[0];
         if(choice?.finish_reason){finishReason=choice.finish_reason;completed=true;}

@@ -218,7 +218,10 @@ async function main() {
         await page.evaluate(()=>{
           window.qaFirstTextAt=null;
           window.qaEventCounts={};
+          window.qaWaitingForKey=false;
           window.nova.chat.onEvent(event=>{
+            if (event.type === 'status') window.qaWaitingForKey = event.text === '正在读取系统保存的模型密钥';
+            if (event.type === 'finished') window.qaWaitingForKey = false;
             window.qaEventCounts[event.type]=(window.qaEventCounts[event.type]||0)+1;
             if(event.type==='text' && event.text?.trim()) window.qaFirstTextAt ??= Date.now();
           });
@@ -290,7 +293,7 @@ async function main() {
         if (app) {
           try {
             result.diagnostics = await Promise.race([
-              collect().then(async stats=>({...stats,eventCounts:await page.evaluate(()=>window.qaEventCounts)})),
+              collect().then(async stats=>({...stats,...await page.evaluate(()=>({eventCounts:window.qaEventCounts, waitingForKey:window.qaWaitingForKey}))})),
               new Promise(resolve=>setTimeout(()=>resolve(null),2000))
             ]);
           } catch {}
