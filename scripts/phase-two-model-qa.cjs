@@ -74,6 +74,15 @@ function inspectPdf(file, revised) {
   return {pages:data.pages,contentChecked:true};
 }
 
+async function inspectFailedOutput(file, revised, inspect = inspectPdf) {
+  let stat;
+  try { stat = await fs.lstat(file); }
+  catch (error) { return {exists:error.code === 'ENOENT' ? false : null}; }
+  if (!stat.isFile()) return {exists:true, contentChecked:false};
+  try { return {exists:true, ...inspect(file, revised)}; }
+  catch { return {exists:true, contentChecked:false}; }
+}
+
 // This function runs only inside the isolated Electron test process. Production
 // credentials stay in Electron. The report contains timings/counts only.
 async function instrument({app, dialog, shell}, opts) {
@@ -88,7 +97,7 @@ async function instrument({app, dialog, shell}, opts) {
   };
   let calls=0, firstRequestAt=null, firstResponseAt=null, saveCount=0, opened=false;
   const responses = [];
-  globalThis.qaStats=()=>({calls,saveCount,opened,firstRequestAt,httpHeadersMs:firstResponseAt && firstResponseAt-firstRequestAt,
+  globalThis.qaStats=()=>({calls,saveCount,opened,restarted,firstRequestAt,httpHeadersMs:firstResponseAt && firstResponseAt-firstRequestAt,
     responseStatuses:responses.map(response=>response.status)});
   globalThis.fetch=async(url,init={})=>{
     if (String(url)!==baseUrl+'/chat/completions' || init.method!=='POST') throw Error('非验收端点');
@@ -207,7 +216,17 @@ async function main() {
       const collect = async () => {
         const {firstRequestAt,...stats}=await app.evaluate(()=>globalThis.qaStats());
         const firstTextAt = await page.evaluate(()=>window.qaFirstTextAt);
-        return {...stats,firstTextMs:firstTextAt && firstRequestAt ? firstTextAt-firstRequestAt : null};
+        const conversation = store.read('conversations', [])[0];
+        const metrics = (conversation?.pendingRun || conversation?.messages.at(-1))?.metrics;
+        // A recovery starts a new run. Keep its usage separate from beforeRestart.
+        const usage = metrics ? {
+          inputTokens: metrics.inputReports > 0 ? metrics.input : null,
+          outputTokens: metrics.outputReports > 0 ? metrics.output : null,
+          totalTokens: metrics.reports > 0 ? metrics.tokens : null,
+          inputReports: metrics.inputReports, outputReports: metrics.outputReports,
+          totalReports: metrics.reports, completeReports: metrics.fullReports
+        } : null;
+        return {...stats,usage,firstTextMs:firstTextAt && firstRequestAt ? firstTextAt-firstRequestAt : null};
       };
       const launch=async restarted=>{
         const env={...process.env,XIAOXIAO_SMOKE_DIR:data};
@@ -245,7 +264,10 @@ async function main() {
           // if a provider never calls save_artifact.
           const deadline=Date.now()+scenarioTimeoutMs;
           while(!await app.evaluate(()=>Boolean(globalThis.qaAtBoundary))){
-            if(Date.now()>deadline || store.read('conversations',[]).some(c=>c.messages.at(-1)?.role==='assistant' && !c.pendingRun)) throw Error('模型未到达预期的改向或恢复步骤');
+            const conversation = store.read('conversations',[])[0];
+            const last = conversation?.messages.at(-1);
+            if (last?.failed) throw Error('任务在预期步骤前失败：' + String(last.error || '未知错误').slice(0,120));
+            if (Date.now()>deadline || (last?.role==='assistant' && !conversation.pendingRun)) throw Error('模型未到达预期的改向或恢复步骤');
             await new Promise(resolve=>setTimeout(resolve,100));
           }
         }
@@ -290,6 +312,7 @@ async function main() {
         result.passed=true;
       } catch (error) {
         result.error = timedOut ? '隔离实例超过场景时限' : String(error.message).split('\n')[0].slice(0,240);
+        result.outputAfterFailure = await inspectFailedOutput(output, name === 'redirect');
         if (app) {
           try {
             result.diagnostics = await Promise.race([
@@ -330,5 +353,5 @@ async function main() {
     }
   }
 }
-module.exports = {budgetFen, selectedScenarios};
+module.exports = {budgetFen, selectedScenarios, inspectFailedOutput};
 if (require.main === module) main().catch(error=>{console.error(String(error.message).split('\n')[0]);process.exitCode=1;});

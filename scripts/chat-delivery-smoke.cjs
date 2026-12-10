@@ -27,6 +27,8 @@ const { Store } = require('../src/store');
   const pdfSource = '# 秋季工作坊\n\n地点：一楼展厅。日期：周四。预算 500 元。';
   const pdfOutput = path.join(dir, 'pdf-check');
   const resumeGoal = '保存检查点网页，再说明完成情况';
+  const beforeSaveGoal = '为工作坊保存 PDF，保存前遇到服务中断';
+  const afterSaveGoal = '为工作坊保存 PDF，保存后遇到服务中断';
   let resumeAttempts = 0;
   const errors = [];
   let app;
@@ -85,12 +87,29 @@ const { Store } = require('../src/store');
         assert.deepEqual(receipt.savedFiles, ['recover.pdf']);
         assert.equal(receipt.recentToolCalls.filter(tool => tool.name === 'save_artifact' && tool.finished).length, 1);
         event({content:'已恢复，请打开原 PDF。'}, 'stop');
+      } else if (message.content === beforeSaveGoal || message.tool_call_id === 'after-save') {
+        res.write('data: {"error":{"type":"server_error"}}\n\n');
+      } else if (message.content === afterSaveGoal) {
+        event({tool_calls:[{index:0,id:'after-save',function:{name:'save_artifact',arguments:JSON.stringify({filename:'after.pdf',content:pdfSource})}}]},'tool_calls');
+      } else if (message.tool_call_id === 'resumed-save') {
+        assert.equal(JSON.parse(message.content).verification,'matched');
+        event({content:'已交付工作坊简报。'}, 'stop');
       } else if (message.content === resumeGoal) {
         event({tool_calls:[{index:0,id:'recover-file',function:{name:'save_artifact',arguments:JSON.stringify({filename:'进度.html', content:html})}}]}, 'tool_calls');
       } else if (message.tool_call_id === 'recover-file') {
         event({content:'已写入磁盘，'}, 'length');
       } else if (typeof message.content === 'string' && message.content.startsWith('Continue the interrupted task')) {
         const receipt = JSON.parse(message.content.slice(message.content.indexOf('\n') + 1));
+        if (receipt.originalRequest === beforeSaveGoal) {
+          assert.deepEqual(receipt.savedFiles,[]);
+          event({tool_calls:[{index:0,id:'resumed-save',function:{name:'save_artifact',arguments:JSON.stringify({filename:'before.pdf',content:pdfSource})}}]},'tool_calls');
+          return res.end();
+        }
+        if (receipt.originalRequest === afterSaveGoal) {
+          assert.deepEqual(receipt.savedFiles,['after.pdf']);
+          event({content:'已恢复，请打开原 PDF。'},'stop');
+          return res.end();
+        }
         assert.deepEqual(receipt.savedFiles, ['进度.html']);
         assert.equal(receipt.originalRequest, resumeGoal);
         assert.equal(receipt.recentToolCalls.filter(t => t.name === 'save_artifact' && t.finished).length, 1);
@@ -290,6 +309,39 @@ const { Store } = require('../src/store');
     assert.equal(continued.parent,interrupted.id);
     assert(!continued.events.some(e=>e.kind==='file'));
     assert.equal(requests.length,16);
+    for (const [name,goal] of [['before',beforeSaveGoal], ['after',afterSaveGoal]]) {
+      const file = path.join(pdfOutput,name + '.pdf');
+      await setSaveResult(file);
+      const initialRequests = requests.length;
+      await send(goal);
+      await page.locator('#chat .assistant').last().getByText(/模型流返回错误/).waitFor();
+      const lastReply = () => page.locator('#chat .assistant').last();
+      const fileButton = () => lastReply().getByRole('button',{name:'打开 · ' + name + '.pdf',exact:true});
+      let saved;
+      if (name === 'after') {
+        await fileButton().click();
+        assert.equal(await app.evaluate(()=>globalThis.openedChatArtifact),file);
+        saved = await fs.stat(file);
+        await readPdf(file);
+      } else {
+        await assert.rejects(fs.stat(file),{code:'ENOENT'});
+        assert.equal(await fileButton().count(),0);
+      }
+      assert.equal(await countSaveCalls(),name === 'after' ? 1 : 0);
+      assert.equal(requests.length - initialRequests,name === 'after' ? 2 : 1);
+      await page.locator('#resumeTask').click();
+      await lastReply().getByText(name === 'after' ? '已恢复，请打开原 PDF。' : '已交付工作坊简报。',{exact:true}).waitFor();
+      await fileButton().click();
+      await finished();
+      assert.equal(await countSaveCalls(),1);
+      assert.equal(requests.length - initialRequests,3);
+      await readPdf(file);
+      if (saved) {
+        const finalStat = await fs.stat(file);
+        assert.equal(finalStat.ino,saved.ino);
+        assert.equal(finalStat.mtimeMs,saved.mtimeMs);
+      }
+    }
     assert.deepEqual(errors,[]);
     const evidenceDir = process.env.XIAOXIAO_SMOKE_QA_DIR;
     if (evidenceDir) {

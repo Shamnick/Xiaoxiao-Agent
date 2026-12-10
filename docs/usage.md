@@ -288,3 +288,5 @@ npm run test:desktop
 设置 → 通用 → 本机诊断信息可以预览并导出 JSON。预览列出文件包含的全部字段，包括应用版本、系统平台、架构和运行时版本。用户选择位置后保存。
 
 在两份本机包上运行中断测试，可将它们的路径传给 `python3 scripts/install-recovery-smoke.py`。测试在临时目录中终止安装进程，分别检查交换前后的版本、签名和回滚结果。安装版工作区的数据迁移回归使用 `scripts/upgrade-recovery-smoke.cjs`，通过 `XIAOXIAO_OLD_EXECUTABLE` 和 `XIAOXIAO_SMOKE_EXECUTABLE` 指定旧、新版本的可执行文件。
+
+在 GitHub Actions 中手动运行 **Mac trial installation and recovery**，填写同一仓库中上一发行版本的完整提交 SHA。任务在独立 Apple Silicon macOS 环境构建两个本地试用版本，首次安装当前版本，检查可见窗口、PDF 交付和项目隔离，然后核对升级中断及回滚后的资料。0.6.34 至 0.6.35 已通过这项验收。正式 DMG 的签名和公证按上文的接收端命令另验。[运行记录](https://github.com/Shamnick/Xiaoxiao-Agent/actions/runs/48486583082)

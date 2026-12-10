@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {aggregate} = require('../scripts/evaluation-report.cjs');
-const {budgetFen, selectedScenarios} = require('../scripts/phase-two-model-qa.cjs');
+const {budgetFen, selectedScenarios, inspectFailedOutput} = require('../scripts/phase-two-model-qa.cjs');
 
 test('evaluation rates retain failures, missing observations and independent model and protocol strata',()=>{
   const row={schema:1,suite:'brief',mode:'fixture',protocol:'openai-compatible',model:'m',modelVersion:'r1',
@@ -47,4 +47,48 @@ test('a single paid retest selects only the requested scenario', () => {
   for (const args of [['--case='], ['--case=all'], ['--case=cancel','--case=normal'], ['--typo']]) {
     assert.throws(() => selectedScenarios(args));
   }
+});
+
+test('failed runs distinguish missing, invalid and readable PDFs without following links', async t => {
+  const fs = require('node:fs/promises');
+  const path = require('node:path');
+  const dir = await fs.mkdtemp(path.join(require('node:os').tmpdir(),'xiaoxiao-qa-output-'));
+  t.after(() => fs.rm(dir,{recursive:true,force:true}));
+  const file = path.join(dir,'brief.pdf');
+  assert.deepEqual(await inspectFailedOutput(file,false),{exists:false});
+  await fs.writeFile(file,'fixture');
+  const valid = (actual, revised) => {
+    assert.equal(actual,file);
+    assert.equal(revised,true);
+    return {pages:1,contentChecked:true};
+  };
+  assert.deepEqual(await inspectFailedOutput(file,true,valid),{exists:true,pages:1,contentChecked:true});
+  assert.deepEqual(await inspectFailedOutput(file,false,()=>{throw Error('invalid PDF');}),{exists:true,contentChecked:false});
+  const link = path.join(dir,'other.pdf');
+  await fs.symlink(file,link);
+  let inspected = false;
+  assert.deepEqual(await inspectFailedOutput(link,false,()=>{inspected=true;}),{exists:true,contentChecked:false});
+  assert.equal(inspected,false);
+});
+
+test('recovery latency starts at resume and token reports cover only observed requests', () => {
+  const phase = (calls, tokens, reports, firstTextMs) => ({calls, firstTextMs,
+    usage:{totalTokens:tokens, totalReports:reports, completeReports:reports}});
+  const before = phase(2, 17, 1, 400);
+  const after = {...phase(1, 0, 1, 90), restarted:true};
+  const cases = [
+    {name:'recover', requests:3, passed:true, beforeRestart:before, run:after},
+    {name:'recover', requests:2, passed:false, beforeRestart:before, diagnostics:before},
+    {name:'recover', requests:1, passed:false, diagnostics:phase(1,null,0,700)},
+    {name:'cancel', requests:1, passed:false, diagnostics:phase(1,null,0,50)}
+  ];
+  const [recover,cancel] = aggregate([{schema:1, mode:'live', requests:7, cases}]);
+  assert.equal(recover.transportRequests,6);
+  assert.equal(recover.reportedTokens,34);
+  assert.equal(recover.totalTokenReports,3);
+  assert.equal(recover.completeTokenReports,3);
+  assert.equal(recover.meanFirstBodyMs,90);
+  assert.equal(recover.firstBodySamples,1);
+  assert.equal(cancel.reportedTokens,null);
+  assert.equal(cancel.meanFirstBodyMs,50);
 });
