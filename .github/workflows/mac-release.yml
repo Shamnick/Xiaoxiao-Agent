@@ -1,0 +1,119 @@
+name: Signed and notarized Mac artifact
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: xiaoxiao-mac-release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    environment:
+      name: mac-release
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Check release ref and required environment secrets
+        env:
+          CERTIFICATE_BASE64: ${{ secrets.MACOS_SIGNING_CERTIFICATE_P12_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_SIGNING_CERTIFICATE_P12_PASSWORD }}
+          NOTARY_KEY_BASE64: ${{ secrets.APPLE_NOTARY_API_KEY_P8_BASE64 }}
+          NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_API_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          RELEASE_TEAM_ID: ${{ secrets.XIAOXIAO_RELEASE_TEAM_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main || { echo 'Signed releases can only run from main.' >&2; exit 1; }
+          test "$(uname -m)" = arm64 || { echo 'An Apple Silicon runner is required.' >&2; exit 1; }
+          for name in CERTIFICATE_BASE64 CERTIFICATE_PASSWORD NOTARY_KEY_BASE64 NOTARY_KEY_ID NOTARY_ISSUER_ID RELEASE_TEAM_ID; do
+            if [[ -z "${!name}" ]]; then echo "Missing mac-release environment secret: $name" >&2; exit 1; fi
+          done
+          [[ "$RELEASE_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]]
+          [[ "$NOTARY_KEY_ID" =~ ^[A-Z0-9]{10,64}$ ]]
+          [[ "$NOTARY_ISSUER_ID" =~ ^[0-9a-fA-F-]{36}$ ]]
+          node -e 'const p=require("./package.json"); if (!/^\d+\.\d+\.\d+$/.test(p.version)) process.exit(1); console.log(`Preparing Xiaoxiao Agent ${p.version}`)'
+      - name: Create an isolated signing keychain and notary profile
+        env:
+          CERTIFICATE_BASE64: ${{ secrets.MACOS_SIGNING_CERTIFICATE_P12_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_SIGNING_CERTIFICATE_P12_PASSWORD }}
+          NOTARY_KEY_BASE64: ${{ secrets.APPLE_NOTARY_API_KEY_P8_BASE64 }}
+          NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_API_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          RELEASE_TEAM_ID: ${{ secrets.XIAOXIAO_RELEASE_TEAM_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          keychain="$RUNNER_TEMP/xiaoxiao-signing.keychain-db"
+          keychain_password="$(openssl rand -hex 32)"
+          certificate="$RUNNER_TEMP/xiaoxiao-developer-id.p12"
+          notary_key="$RUNNER_TEMP/AuthKey_${NOTARY_KEY_ID}.p8"
+          printf '%s' "$CERTIFICATE_BASE64" | base64 --decode > "$certificate"
+          printf '%s' "$NOTARY_KEY_BASE64" | base64 --decode > "$notary_key"
+          chmod 600 "$certificate" "$notary_key"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$certificate" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain"
+          security default-keychain -d user -s "$keychain"
+          identity_output="$(security find-identity -v -p codesigning "$keychain")"
+          printf '%s\n' "$identity_output" | grep -F "Developer ID Application:" | grep -F "($RELEASE_TEAM_ID)" >/dev/null
+          identity_count="$(printf '%s\n' "$identity_output" | grep -c '"Developer ID Application:' || true)"
+          test "$identity_count" = 1 || { echo 'The temporary keychain must contain exactly one Developer ID Application identity.' >&2; exit 1; }
+          xcrun notarytool store-credentials xiaoxiao-notary --key "$notary_key" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID" --keychain "$keychain"
+          printf 'APPLE_KEYCHAIN=%s\nAPPLE_KEYCHAIN_PROFILE=xiaoxiao-notary\nXIAOXIAO_RELEASE_TEAM_ID=%s\n' "$keychain" "$RELEASE_TEAM_ID" >> "$GITHUB_ENV"
+          rm -f "$certificate" "$notary_key"
+      - name: Install dependencies and verify release credentials
+        run: |
+          npm ci --ignore-scripts
+          node node_modules/electron/install.js
+          npm run release:mac -- --check
+      - name: Build, notarize and test the exact disk image
+        run: npm run release:mac
+      - name: Select the verified disk image and publish its receipt
+        id: image
+        env:
+          RELEASE_TEAM_ID: ${{ secrets.XIAOXIAO_RELEASE_TEAM_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          images=(dist/release-*/Xiaoxiao\ Agent-*-arm64.dmg)
+          test "${#images[@]}" -eq 1 || { echo 'Expected exactly one verified release image.' >&2; exit 1; }
+          image="${images[0]}"
+          digest="$(shasum -a 256 "$image" | awk '{print $1}')"
+          version="$(node -p 'require("./package.json").version')"
+          printf 'path=%s\nname=Xiaoxiao-Agent-%s-arm64.dmg\n' "$image" "$version" >> "$GITHUB_OUTPUT"
+          {
+            echo '## Signed and notarized Mac artifact'
+            echo "- Version: $version"
+            echo "- Architecture: arm64"
+            echo "- Developer Team: $RELEASE_TEAM_ID"
+            echo "- SHA-256: \`$digest\`"
+            echo '- Gatekeeper, notarization ticket, visible launch and creative-studio checks passed.'
+            echo '- This is a workflow artifact, not a GitHub Release.'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove temporary signing keychain and credentials
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          keychain="$RUNNER_TEMP/xiaoxiao-signing.keychain-db"
+          security delete-keychain "$keychain" >/dev/null 2>&1
+          rm -f "$RUNNER_TEMP/xiaoxiao-developer-id.p12" "$RUNNER_TEMP"/AuthKey_*.p8
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.image.outputs.name }}
+          path: ${{ steps.image.outputs.path }}
+          if-no-files-found: error
+          retention-days: 30

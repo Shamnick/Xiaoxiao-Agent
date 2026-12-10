@@ -259,6 +259,23 @@ electron-builder.yml 控制安装包名称、App ID、平台和签名设置。�
 2. 运行 `npm run release:mac`。脚本构建 arm64 应用和签名 DMG，向 Apple 提交 DMG，并等待公证结果。通过后附加票据并验证系统对磁盘映像的评估结果。
 3. 脚本只读挂载最终 DMG，校验其中的应用签名和系统启动评估，用临时数据目录运行创作中心与局部改稿回归。成功后终端给出分发文件路径。请使用该路径下的 DMG 做干净设备首次安装和旧版升级验收。
 
+### GitHub Actions 正式签名包
+
+仓库的 **Signed and notarized Mac artifact** 工作流是手动入口，不会自动发布 GitHub Release。只在 `main` 分支运行；发布前校验 Developer ID 团队身份、公证凭据和成品 DMG。签名、公证及成品验证成功后，清除临时签名钥匙串，再上传 30 天有效的 DMG 验收制品。
+
+仓库管理员需先在 GitHub Settings → Environments 创建 `mac-release` 环境，限制部署分支为 `main`，并按组织要求启用人工审批。在该环境中配置以下 **Environment secrets**；不要提交证书、`.p8` 私钥或其 base64 内容到代码库，也不要在 issue、聊天或日志中粘贴：
+
+| Secret | 内容 |
+| --- | --- |
+| `MACOS_SIGNING_CERTIFICATE_P12_BASE64` | Developer ID Application 身份证书及私钥的 PKCS#12 文件 base64 |
+| `MACOS_SIGNING_CERTIFICATE_P12_PASSWORD` | 上一项 PKCS#12 文件的导出密码 |
+| `XIAOXIAO_RELEASE_TEAM_ID` | Apple Developer Team ID（10 位大写字母或数字） |
+| `APPLE_NOTARY_API_KEY_P8_BASE64` | 本项目可用的 App Store Connect 公证 API 私钥 `.p8` 的 base64 内容 |
+| `APPLE_NOTARY_API_KEY_ID` | 与该 `.p8` 密钥对应的 Key ID |
+| `APPLE_NOTARY_ISSUER_ID` | 对应团队密钥的 App Store Connect Issuer ID |
+
+准备好**本项目专用**的 Developer ID 身份和可用于公证的 App Store Connect 团队 API key 后，管理员从 GitHub Actions 手动运行该工作流。该工作流要求上述六个环境密钥齐全，且只验证当前 `main`；缺少任何密钥会在导入签名材料前明确失败。它在隔离临时钥匙串中导入签名身份，通过 `notarytool` 公证并验证最终 DMG。签名私钥和 API 私钥会从临时文件清除，之后删除钥匙串，再上传制品；不会创建公开 Release。仅在收到 `Signed and notarized Mac artifact` 摘要且上传步骤成功后，下载带版本号的 DMG，并按下文在独立 Mac 做接收端安装、升级及回滚验收。工作流产物不是正式 GitHub Release，保留期为 30 天。
+
 在接收端的 Apple Silicon Mac 上，使用与安装包同版本的源码及依赖。设置 `XIAOXIAO_RECEIVED_DMG` 为收到的 DMG 路径，`XIAOXIAO_RELEASE_TEAM` 为已知的发布团队 ID，然后运行：
 
 ~~~bash
