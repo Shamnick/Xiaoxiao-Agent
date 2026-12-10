@@ -369,3 +369,56 @@ for (const [name, value, expected] of [
   await drive(beginCheckpoint(2, { checkpoint: first }));
   assert.equal(effects, 1);
 });
+
+const matchedHash = 'a'.repeat(64);
+const savedReceipt = { saved:true, filename:'confirmed.pdf', bytesWritten:4, verification:'matched',
+  evidence:{ version:1, existence:{status:'present',bytes:4,method:'safe-readback'},
+    content:{status:'matched',expectedSha256:matchedHash,observedSha256:matchedHash,method:'sha256-readback'} } };
+const fileCall = (id, finalDelivery) => ({ ...call(id), function: {name:'save_artifact', arguments:JSON.stringify({finalDelivery})} });
+
+test('explicit terminal save uses host evidence and never requests a trailing response', async () => {
+  let requests = 0;
+  const answer = await runAgent({...p,stream:false},[goal],{finishOnVerifiedDelivery:true,tools:[tool(()=>savedReceipt)],
+    request:async()=>{assert.equal(++requests,1,'unavailable second response');return json({tool_calls:[fileCall('save',true)]},'tool_calls');}});
+  assert.match(answer,/已保存/);
+});
+
+for (const [label,flag,receipt] of [
+  ['old protocol',undefined,savedReceipt], ['more work',false,savedReceipt],
+  ['no proof',true,{...savedReceipt,evidence:null}], ['unconfirmed',true,{...savedReceipt,verification:'unconfirmed'}],
+  ['wrong size',true,{...savedReceipt,bytesWritten:5}], ['audit warning',true,{...savedReceipt,auditWarning:'审计失败'}]
+]) test('do not locally finish a save: '+label, async () => {
+  let requests=0;
+  const answer=await runAgent({...p,stream:false},[goal],{finishOnVerifiedDelivery:true,tools:[tool(()=>receipt)],
+    request:async()=>++requests===1?json({tool_calls:[fileCall('one',flag)]},'tool_calls'):json({content:'后续说明'})});
+  assert.equal(requests,2);assert.equal(answer,'后续说明');
+});
+
+test('save completion cannot consume a newer user instruction', async () => {
+  let next='',requests=0;
+  const answer=await runAgent({...p,stream:false},[goal],{finishOnVerifiedDelivery:true,
+    tools:[tool(()=>{next='另加说明';return savedReceipt;})],takeUserUpdate:()=>{const value=next;next='';return value;},
+    request:async(_,init)=>{
+      if(++requests===1)return json({tool_calls:[fileCall('one',true)]},'tool_calls');
+      assert.equal(JSON.parse(init.body).messages.at(-1).content,'另加说明');return json({content:'已补充说明'});
+    }});
+  assert.equal(answer,'已补充说明');assert.equal(requests,2);
+});
+
+test('all calls in a multi-file batch execute and their results reach the model', async()=>{
+  let writes=0,requests=0;
+  const answer=await runAgent({...p,stream:false},[goal],{finishOnVerifiedDelivery:true,tools:[tool(()=>{writes++;return savedReceipt;})],
+    request:async(_,init)=>{
+      if(++requests===1)return json({tool_calls:[fileCall('one',true),fileCall('two',false)]},'tool_calls');
+      assert.equal(JSON.parse(init.body).messages.filter(m=>m.role==='tool').length,2);return json({content:'两个文件'});
+    }});
+  assert.equal(writes,2);assert.equal(answer,'两个文件');
+});
+
+test('a later final file cannot conceal an earlier audit failure', async()=>{
+  let writes=0,requests=0;
+  const answer=await runAgent({...p,stream:false},[goal],{finishOnVerifiedDelivery:true,
+    tools:[tool(()=>++writes===1?{...savedReceipt,auditWarning:'failed'}:savedReceipt)],
+    request:async()=>++requests<=2?json({tool_calls:[fileCall('save-'+requests,requests===2)]},'tool_calls'):json({content:'仍有审计问题'})});
+  assert.equal(writes,2);assert.equal(answer,'仍有审计问题');
+});

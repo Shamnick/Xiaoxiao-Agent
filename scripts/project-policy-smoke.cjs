@@ -99,6 +99,15 @@ const {createHash} = require('node:crypto');
     assert.equal(files.length,1);
     assert.deepEqual([files[0].traceId,files[0].sha256,files[0].bytes,files[0].role],
       [deliveredTrace,actualHash,actualBytes.length,'admin']);
+    const { verifyDelivery } = require('./verify-project-delivery.cjs');
+    const verified = await verifyDelivery(log,deliveredTrace,artifactPath);
+    assert.deepEqual(verified,{traceId:deliveredTrace,bytes:actualBytes.length,sha256:actualHash,matchingReceipts:1});
+    await assert.rejects(verifyDelivery(log,canceledTrace,artifactPath), /没有该任务/);
+    const altered = path.join(dir,'changed-copy.txt');
+    const changedBytes = Buffer.from(actualBytes);
+    changedBytes[0] ^= 1;
+    await fs.writeFile(altered,changedBytes);
+    await assert.rejects(verifyDelivery(log,deliveredTrace,altered), /不匹配/);
     for (const traceId of [deliveredTrace,canceledTrace]) {
       assert(log.some(r => r.event === 'toolAllowed' && r.traceId === traceId));
       assert(log.some(r => r.event === 'modelAllowed' && r.traceId === traceId));
@@ -114,6 +123,7 @@ const {createHash} = require('node:crypto');
     await page.evaluate(() => nova.policy.export('B'));
     const projectB = JSON.parse(await fs.readFile(target, 'utf8'));
     assert(projectB.some(row => row.event === 'modelDenied'));
+    await assert.rejects(verifyDelivery(projectB,deliveredTrace,artifactPath), /没有该任务/);
     assert(!projectB.some(row => row.event === 'approvalExpired' || row.traceId === deliveredTrace ||
       row.sha256 === actualHash || row.traceId === canceledTrace));
     await assert.rejects(page.evaluate(() => nova.policy.clear('B')), /管理员/);

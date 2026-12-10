@@ -1515,8 +1515,16 @@ async function runConversation(sender, { conversationId, text, attachmentId, att
         return tool.execute(...args);
       }
     }));
+    // Offer the optional terminal hint only where the host can honor it.
+    const fileOnlyChat = !c.agent && allowedTools.length === 1 && allowedTools[0].name === 'save_artifact';
+    if (fileOnlyChat) {
+      const tool = allowedTools[0];
+      tool.parameters = { ...tool.parameters, properties: { ...tool.parameters.properties,
+        finalDelivery: { type: 'boolean', description: 'Set true when saving this file completes the entire user request. Omit for intermediate files or if any requested explanation, check, or other work remains. On verified final delivery the app supplies its own save confirmation.' }
+      } };
+    }
     const answer = await runAgent(p, history, { tools:allowedTools, system, signal, maxSteps: options.maxSteps,
-      finishOnSaveCancel: !c.agent && allowedTools.length === 1,
+      finishOnSaveCancel: fileOnlyChat, finishOnVerifiedDelivery: fileOnlyChat,
       takeUserUpdate: steering.take, request: steering.request, onEvent, onMetric,
       operationJournal: {
         recoveryOperations: c.pendingRun.recoveryOperations,

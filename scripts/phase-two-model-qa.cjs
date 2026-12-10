@@ -53,7 +53,7 @@ async function fixture() {
     const saved = last.role === 'tool' && JSON.parse(last.content);
     const event = saved || last.content.startsWith('Continue the interrupted task')
       ? {delta:{content:saved?.canceled ? '已取消保存。' : '可以打开文件了。'},finish_reason:'stop'}
-      : {delta:{tool_calls:[{index:0,id:'make-pdf',function:{name:'save_artifact',arguments:JSON.stringify({filename:'workshop.pdf',content})}}]},finish_reason:'tool_calls'};
+      : {delta:{tool_calls:[{index:0,id:'make-pdf',function:{name:'save_artifact',arguments:JSON.stringify({filename:'workshop.pdf',content,finalDelivery:true})}}]},finish_reason:'tool_calls'};
     res.writeHead(200, {'content-type':'text/event-stream'});
     res.end('data: ' + JSON.stringify({choices:[event]}) + '\n\ndata: [DONE]\n\n');
   });
@@ -88,7 +88,7 @@ async function inspectFailedOutput(file, revised, inspect = inspectPdf) {
 async function instrument({app, dialog, shell}, opts) {
   const io = process.getBuiltinModule('node:fs');
   const { baseUrl, name, output, live, ledger, restarted, costBoundFen, cumulative,
-    liveBudgetFen, requestBodyByteLimit, completionTokenLimit } = opts;
+    liveBudgetFen, requestBodyByteLimit, completionTokenLimit, data } = opts;
   const nativeFetch = globalThis.fetch.bind(globalThis);
   const rename = io.promises.rename.bind(io.promises);
   io.promises.rename = async (from,to) => {
@@ -99,6 +99,21 @@ async function instrument({app, dialog, shell}, opts) {
   const responses = [];
   globalThis.qaStats=()=>({calls,saveCount,opened,restarted,firstRequestAt,httpHeadersMs:firstResponseAt && firstResponseAt-firstRequestAt,
     responseStatuses:responses.map(response=>response.status)});
+  if (name === 'recover' && !restarted) {
+    // Test process only: stop at the atomic conversation checkpoint, not a
+    // second provider response. The parent can inspect disk while JS is stopped.
+    const renameSync = io.renameSync.bind(io);
+    io.renameSync = (from, to) => {
+      renameSync(from, to);
+      if (to !== data+'/conversations.json') return;
+      const run = JSON.parse(io.readFileSync(to,'utf8'))[0]?.pendingRun;
+      if (!run?.artifacts?.some(row=>row.path===output) ||
+          !run.tools.some(row=>row.name==='save_artifact' && row.finished && row.outcome==='verified')) return;
+      io.writeFileSync(data+'/crash-boundary.tmp',JSON.stringify(globalThis.qaStats()),{mode:0o600});
+      renameSync(data+'/crash-boundary.tmp',data+'/crash-boundary.json');
+      process.kill(process.pid,'SIGSTOP');
+    };
+  }
   globalThis.fetch=async(url,init={})=>{
     if (String(url)!==baseUrl+'/chat/completions' || init.method!=='POST') throw Error('非验收端点');
     const body=JSON.parse(init.body);
@@ -129,8 +144,7 @@ async function instrument({app, dialog, shell}, opts) {
     responses.push({status:response.status});
     // Synchronize the UI action at a real HTTP response. Do not synthesize or
     // alter model content. Cancellation of the app fetch cancels the old stream.
-    const pause=(name==='redirect' && !restarted && calls===1) ||
-      (name==='recover' && !restarted && body.messages.at(-1).role==='tool');
+    const pause=name==='redirect' && !restarted && calls===1;
     if(pause && response.ok) {
       globalThis.qaAtBoundary=true;
       await new Promise((resolve,reject)=>{
@@ -212,10 +226,10 @@ async function main() {
       const store=new Store(data);
       store.write('providers',[provider]);
       await fs.mkdir(files);
-      let page;
-      const collect = async () => {
-        const {firstRequestAt,...stats}=await app.evaluate(()=>globalThis.qaStats());
-        const firstTextAt = await page.evaluate(()=>window.qaFirstTextAt);
+      let page, restartedApp=false;
+      const collect = async (pausedStats) => {
+        const {firstRequestAt,...stats}=pausedStats ?? await app.evaluate(()=>globalThis.qaStats());
+        const firstTextAt = pausedStats ? null : await page.evaluate(()=>window.qaFirstTextAt);
         const conversation = store.read('conversations', [])[0];
         const metrics = (conversation?.pendingRun || conversation?.messages.at(-1))?.metrics;
         // A recovery starts a new run. Keep its usage separate from beforeRestart.
@@ -229,6 +243,7 @@ async function main() {
         return {...stats,usage,firstTextMs:firstTextAt && firstRequestAt ? firstTextAt-firstRequestAt : null};
       };
       const launch=async restarted=>{
+        restartedApp=restarted;
         const env={...process.env,XIAOXIAO_SMOKE_DIR:data};
         delete env.ELECTRON_RUN_AS_NODE;
         app=await electron.launch({executablePath,args:sourceBuild?['.']:[],cwd:root,timeout:20000,env});
@@ -245,7 +260,7 @@ async function main() {
             if(event.type==='text' && event.text?.trim()) window.qaFirstTextAt ??= Date.now();
           });
         });
-        report.version=await app.evaluate(instrument,{baseUrl:provider.baseUrl,output,name,live,ledger,restarted,costBoundFen,cumulative,liveBudgetFen,requestBodyByteLimit,completionTokenLimit});
+        report.version=await app.evaluate(instrument,{data,baseUrl:provider.baseUrl,output,name,live,ledger,restarted,costBoundFen,cumulative,liveBudgetFen,requestBodyByteLimit,completionTokenLimit});
       };
       // A synchronous native dialog can block Electron's main thread. Enforce
       // the outer deadline from Node, which owns only this isolated instance.
@@ -263,10 +278,10 @@ async function main() {
           // Check for a completed/failed run instead of waiting out the deadline
           // if a provider never calls save_artifact.
           const deadline=Date.now()+scenarioTimeoutMs;
-          while(!await app.evaluate(()=>Boolean(globalThis.qaAtBoundary))){
+          while(!(name==='recover' ? store.read('crash-boundary',null) : await app.evaluate(()=>Boolean(globalThis.qaAtBoundary)))){
             const conversation = store.read('conversations',[])[0];
             const last = conversation?.messages.at(-1);
-            if (last?.failed) throw Error('任务在预期步骤前失败：' + String(last.error || '未知错误').slice(0,120));
+            if (!conversation?.pendingRun && last?.failed) throw Error('任务在预期步骤前失败：' + String(last.error || '未知错误').slice(0,120));
             if (Date.now()>deadline || (last?.role==='assistant' && !conversation.pendingRun)) throw Error('模型未到达预期的改向或恢复步骤');
             await new Promise(resolve=>setTimeout(resolve,100));
           }
@@ -279,13 +294,16 @@ async function main() {
         if(name==='recover'){
           originalBytes=await fs.readFile(output); originalStat=await fs.stat(output);
           inspectPdf(output,false);
-          result.beforeRestart=await collect();
+          result.beforeRestart=await collect(store.read('crash-boundary',null));
+          result.crashBoundary='persisted-verified-tool-receipt';
           assert.equal(result.beforeRestart.saveCount,1);
           const child=app.process(), exited=once(child,'exit');
-          assert(child.kill('SIGKILL')); await exited; app=null;
+          assert(child.kill('SIGKILL')); const [,signal]=await exited; assert.equal(signal,'SIGKILL'); app=null;
           await launch(true);
           await require('./enter-workspace.cjs')(page);
           await page.locator('#history .session-link').click();
+          const interrupted=store.read('conversations',[])[0].messages.at(-1);
+          assert(interrupted.failed && interrupted.recovery?.artifacts?.some(row=>row.path===output));
           await page.locator('#resumeTask').click();
         }
         await page.waitForFunction(()=>document.querySelector('#chat .assistant') && document.getElementById('stop').hidden && !document.getElementById('newChat').disabled,null,{timeout:scenarioTimeoutMs});
@@ -311,6 +329,15 @@ async function main() {
         assert.equal(result.run.opened,name!=='cancel');
         result.passed=true;
       } catch (error) {
+        if (app && name==='recover' && !restartedApp && store.read('crash-boundary',null)) {
+          const child=app.process();
+          if (child.exitCode === null && child.signalCode === null) {
+            const exited=once(child,'exit');
+            child.kill('SIGKILL');
+            await exited;
+          }
+          app=null;
+        }
         result.error = timedOut ? '隔离实例超过场景时限' : String(error.message).split('\n')[0].slice(0,240);
         result.outputAfterFailure = await inspectFailedOutput(output, name === 'redirect');
         if (app) {

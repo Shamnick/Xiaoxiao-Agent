@@ -83,7 +83,7 @@ async function execute(call, tool, signal, onEvent, journal) {
   }
   const fileChange = name === 'write_file' || name === 'edit_file';
   onEvent({ type: 'tool', eventId, name, phase: 'start', detail: JSON.stringify(call.args).slice(0, 4000) });
-  let text, outcome, workspaceFile, filename, evidence, returned = false;
+  let text, outcome, workspaceFile, filename, evidence, verifiedSave = false, returned = false;
   try {
     const value = await tool.execute(call.args);
     returned = true;
@@ -100,6 +100,11 @@ async function execute(call, tool, signal, onEvent, journal) {
       if (value.verification === 'matched') outcome = 'verified';
       if (value.verification === 'unconfirmed') outcome = 'unconfirmed';
       evidence = publicEvidence(value.evidence);
+      const hash = evidence?.content.expectedSha256;
+      verifiedSave = name === 'save_artifact' && value.saved === true && !value.canceled && !value.auditWarning &&
+        Boolean(filename) && outcome === 'verified' && evidence?.existence.status === 'present' &&
+        evidence.existence.bytes > 0 && evidence.existence.bytes === value.bytesWritten &&
+        evidence.content.status === 'matched' && Boolean(hash) && hash === evidence.content.observedSha256;
     }
     if (name.startsWith('mcp_') && value?.isError === true) outcome = 'remote_failed';
     if (name === 'run_command') {
@@ -122,6 +127,7 @@ async function execute(call, tool, signal, onEvent, journal) {
   onEvent({ type: 'tool', eventId, name, phase: 'end', detail: text.slice(0, 4000), outcome, workspaceFile, ...(evidence && { evidence }) });
   return {
     result: { type: 'tool_result', tool_use_id: call.id, content: text, ...(errorOutcomes.has(outcome) && { is_error: true }) },
+    verifiedSave,
     receipt: { name, outcome: outcome || 'returned', ...(workspaceFile && { workspaceFile }), ...(filename && { filename }), ...(evidence && { evidence }) }
   };
 }
@@ -167,7 +173,7 @@ async function dispatchBatch(calls, registry, signal, onEvent, pullUpdate, failu
 
 async function driveAgent(turn, p, messages, {
   tools = [], system = '', signal, request = fetch, onEvent = () => {}, maxSteps = 12, maxOutputTokens, takeUserUpdate = () => '', setInterrupt = () => {}, onMetric, operationJournal,
-  finishOnSaveCancel = false
+  finishOnSaveCancel = false, finishOnVerifiedDelivery = false
 } = {}) {
   if (maxOutputTokens !== undefined && (!Number.isInteger(maxOutputTokens) || maxOutputTokens < 1 || maxOutputTokens > 8192)) {
     throw Error('模型单次输出预算无效');
@@ -178,6 +184,7 @@ async function driveAgent(turn, p, messages, {
   const context = new AgentContext(messages, system.length + JSON.stringify(tools.map(({ name, description, parameters }) => ({ name, description, parameters }))).length);
   const anthropic = p.kind === 'anthropic';
   let total = '', extraTurns = 0, budget = DEFAULT_BUDGET;
+  let eligibleDelivery = finishOnVerifiedDelivery && tools.length === 1 && tools[0].name === 'save_artifact';
   const failures = {last:null, count:0};
   const addUpdate = text => {
     failures.last = null;
@@ -266,6 +273,13 @@ async function driveAgent(turn, p, messages, {
     if (finishOnSaveCancel && !update && completed.length === 1 &&
         completed[0].receipt.name === 'save_artifact' && completed[0].receipt.outcome === 'canceled') {
       return '本次保存已取消。';
+    }
+    // The flag is conversational intent, not proof. Earlier failed or unverified
+    // deliveries, additional calls in this batch and new input require inference.
+    eligibleDelivery &&= completed.every(item => item.verifiedSave === true);
+    if (eligibleDelivery && !update && completed.length === 1 && result.calls[0].args.finalDelivery === true) {
+      signal?.throwIfAborted();
+      return [total.trimEnd(), '文件已保存，已回读核对文件内容。'].filter(Boolean).join('\n\n');
     }
     if (update) addUpdate(update);
   }
