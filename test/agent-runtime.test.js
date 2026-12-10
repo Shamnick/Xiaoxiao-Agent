@@ -13,6 +13,41 @@ const tool = execute => ({ name: 'save_artifact', description: 'save', parameter
 const json = (message, finish_reason = 'stop') => Response.json({ choices: [{ message, finish_reason }] });
 const sse = events => new Response(events.map(x => 'data: ' + JSON.stringify(x) + '\n\n').join(''), { headers: { 'Content-Type': 'text/event-stream' } });
 
+test('canceling native artifact save returns a local result without another model request', async () => {
+  let requests = 0, dialogs = 0;
+  const events = [];
+  const answer = await runAgent({ ...p, stream: false }, [goal], {
+    finishOnSaveCancel: true,
+    tools: [tool(() => { dialogs++; return { canceled: true, saved: false }; })],
+    onEvent: event => events.push(event),
+    request: async () => {
+      requests++;
+      return json({ content: '准备保存', tool_calls: [call('save-once')] }, 'tool_calls');
+    }
+  });
+  assert.equal(answer, '本次保存已取消。');
+  assert.equal(requests, 1);
+  assert.equal(dialogs, 1);
+  assert(events.some(event => event.type === 'tool' && event.outcome === 'canceled'));
+});
+
+test('a revision submitted in the save dialog survives cancellation', async () => {
+  let pending = '';
+  const requests = [];
+  const answer = await runAgent({ ...p, stream: false }, [goal], {
+    finishOnSaveCancel: true,
+    tools: [tool(() => { pending = '只在对话里显示'; return { canceled: true }; })],
+    takeUserUpdate: () => { const next = pending; pending = ''; return next; },
+    request: async (_, init) => {
+      requests.push(JSON.parse(init.body).messages);
+      return requests.length === 1 ? json({ tool_calls: [call('save')] }, 'tool_calls') : json({ content: '这是正文' });
+    }
+  });
+  assert.equal(answer, '这是正文');
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].at(-1).content, '只在对话里显示');
+});
+
 for (const kind of ['openai-compatible', 'anthropic']) for (const stream of [true, false]) {
   test(kind + (stream ? ' stream' : ' JSON') + ' keeps partial text and never executes a truncated call with valid JSON', async () => {
     const blocks = [{ type: 'text', text: '半成品' }, { type: 'tool_use', id: 'write', name: 'save_artifact', input: {} }];

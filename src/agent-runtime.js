@@ -166,7 +166,8 @@ async function dispatchBatch(calls, registry, signal, onEvent, pullUpdate, failu
 }
 
 async function driveAgent(turn, p, messages, {
-  tools = [], system = '', signal, request = fetch, onEvent = () => {}, maxSteps = 12, maxOutputTokens, takeUserUpdate = () => '', setInterrupt = () => {}, onMetric, operationJournal
+  tools = [], system = '', signal, request = fetch, onEvent = () => {}, maxSteps = 12, maxOutputTokens, takeUserUpdate = () => '', setInterrupt = () => {}, onMetric, operationJournal,
+  finishOnSaveCancel = false
 } = {}) {
   if (maxOutputTokens !== undefined && (!Number.isInteger(maxOutputTokens) || maxOutputTokens < 1 || maxOutputTokens > 8192)) {
     throw Error('模型单次输出预算无效');
@@ -260,6 +261,12 @@ async function driveAgent(turn, p, messages, {
     const messages = exchangeMessages(anthropic, result, completed.map(item => item.result));
     context.add('exchange', messages, completed.map(item => item.receipt));
     update ||= takeUserUpdate();
+    // Closing the native save dialog is a local, authoritative result. Do not
+    // ask a remote model to narrate it (which could fail, loop, or imply a save).
+    if (finishOnSaveCancel && !update && completed.length === 1 &&
+        completed[0].receipt.name === 'save_artifact' && completed[0].receipt.outcome === 'canceled') {
+      return '本次保存已取消。';
+    }
     if (update) addUpdate(update);
   }
   throw Error('已达到工具执行步数上限，请拆分任务后继续');

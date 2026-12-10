@@ -1461,6 +1461,7 @@ async function runConversation(sender, { conversationId, text, attachmentId, att
       }
     }));
     const answer = await runAgent(p, history, { tools:allowedTools, system, signal, maxSteps: options.maxSteps,
+      finishOnSaveCancel: !c.agent && allowedTools.length === 1,
       takeUserUpdate: steering.take, request: steering.request, onEvent, onMetric,
       operationJournal: {
         recoveryOperations: c.pendingRun.recoveryOperations,

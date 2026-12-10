@@ -9,14 +9,17 @@ function aggregate(reports) {
     if (report.schema !== 1 || !['fixture','live'].includes(report.mode)) continue;
     for (const sample of report.cases) {
       // A blocked preflight or failed launcher did not exercise a real model.
-      if (report.mode === 'live' && (report.requests === 0 || sample.requests === 0)) continue;
+      const counted = Number.isSafeInteger(sample.requests) && sample.requests >= 0;
+      if (report.mode === 'live' && !(Number.isSafeInteger(report.requests) && report.requests > 0 &&
+          counted && sample.requests > 0 && sample.requests <= report.requests)) continue;
       const identity = {mode:report.mode,protocol:report.protocol,model:report.model,modelVersion:report.modelVersion ?? null,
         appVersion:report.version,build:report.build,suite:report.suite,scenario:sample.name};
       const key = JSON.stringify(identity);
       const row = groups.get(key) || {...identity,samples:0,passed:0,recoveries:0,recovered:0,
-        duplicateWrites:0,writeSamples:0,firstBodySamples:0,firstBodyMsTotal:0};
+        duplicateWrites:0,writeSamples:0,firstBodySamples:0,firstBodyMsTotal:0,transportRequests:0,requestSamples:0};
       groups.set(key,row);
       row.samples++;
+      if (counted) { row.requestSamples++; row.transportRequests += sample.requests; }
       if (sample.passed) row.passed++;
       if (sample.name === 'recover') { row.recoveries++; if (sample.passed) row.recovered++; }
       if (Number.isSafeInteger(sample.installedFiles)) {
@@ -31,6 +34,7 @@ function aggregate(reports) {
   }
   return [...groups.values()].map(({firstBodyMsTotal,...g}) => ({...g,
     successRate:g.passed/g.samples, recoveryRate:g.recoveries ? g.recovered/g.recoveries : null,
+    transportRequests:g.requestSamples === g.samples ? g.transportRequests : null,
     duplicateWrites:g.writeSamples ? g.duplicateWrites : null,
     meanFirstBodyMs:g.firstBodySamples ? firstBodyMsTotal/g.firstBodySamples : null}));
 }
