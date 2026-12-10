@@ -259,6 +259,14 @@ electron-builder.yml 控制安装包名称、App ID、平台和签名设置。�
 2. 运行 `npm run release:mac`。脚本构建 arm64 应用和签名 DMG，向 Apple 提交 DMG，并等待公证结果。通过后附加票据并验证系统对磁盘映像的评估结果。
 3. 脚本只读挂载最终 DMG，校验其中的应用签名和系统启动评估，用临时数据目录运行创作中心与局部改稿回归。成功后终端给出分发文件路径。请使用该路径下的 DMG 做干净设备首次安装和旧版升级验收。
 
+在接收端的 Apple Silicon Mac 上，使用与安装包同版本的源码及依赖。设置 `XIAOXIAO_RECEIVED_DMG` 为收到的 DMG 路径，`XIAOXIAO_RELEASE_TEAM` 为已知的发布团队 ID，然后运行：
+
+~~~bash
+npm run release:mac -- --verify-dmg "$XIAOXIAO_RECEIVED_DMG" "$XIAOXIAO_RELEASE_TEAM"
+~~~
+
+发布方的终端会列出最终 DMG 的 SHA-256。如已收到该摘要，可将其作为最后一个参数一起核对。接收端验证临时副本的签名、票据和 Gatekeeper 评估，再只读挂载，通过 Launch Services 启动目标版本，并在隔离资料中运行创作回归。命令成功后显示实际摘要。干净设备上的首次安装、升级及回滚结果按该设备单独记录。
+
 ## 验证
 
 在装有本项目依赖的 Mac 上，运行 `npm run test:installed:mac` 可验收「应用程序」中的 Xiaoxiao Agent。请使用与安装版同版本的源码。测试会创建临时用户目录，核对运行中的版本、可执行文件和数据路径，操作首页、打开改稿窗口并生成语音，最后将导出的 WAV 片段与播放器中的音频逐字节比较。命令返回成功才算通过本项验收。

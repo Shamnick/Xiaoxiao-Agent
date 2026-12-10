@@ -3,6 +3,8 @@ const { execFileSync } = require('node:child_process');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
+const { createReadStream } = require('node:fs');
+const { createHash } = require('node:crypto');
 
 const root = path.resolve(__dirname, '..');
 const appName = 'Xiaoxiao Agent';
@@ -31,6 +33,7 @@ function preflight() {
 }
 
 function verifySignature(file, team, app, run = tool) {
+  if (typeof team !== 'string' || !/^[A-Z0-9]{10}$/.test(team)) throw Error('开发团队 ID 无效');
   const clauses = ['anchor apple generic', 'certificate leaf[field.1.2.840.113635.100.6.1.13] exists',
     'certificate leaf[subject.OU] = "' + team + '"'];
   if (app) clauses.push('identifier "com.xiaoxiao.agent"');
@@ -46,8 +49,12 @@ function certifyImage({dmg, app, team, profile}, run = tool) {
     '--wait','--output-format','json'], true));
   if (receipt.status !== 'Accepted') throw Error('Apple 公证状态为 ' + (receipt.status || '未知') + '。提交编号 ' + (receipt.id || '未知'));
   run('/usr/bin/xcrun', ['stapler','staple',dmg]);
-  run('/usr/bin/xcrun', ['stapler','validate',dmg]);
+  verifyContainer(dmg, team, run);
+}
+
+function verifyContainer(dmg, team, run = tool) {
   verifySignature(dmg, team, false, run);
+  run('/usr/bin/xcrun', ['stapler','validate',dmg]);
   run('/usr/sbin/spctl', ['--assess','--type','open','--context','context:primary-signature',dmg]);
 }
 
@@ -59,6 +66,10 @@ async function inspectDiskImage(dmg, team) {
       const app = path.join(mount, appName + '.app');
       verifySignature(app, team, true);
       tool('/usr/sbin/spctl', ['--assess', '--type', 'execute', app]);
+      const actualVersion = tool('/usr/bin/plutil', ['-extract', 'CFBundleShortVersionString', 'raw',
+        path.join(app, 'Contents/Info.plist')], true).trim();
+      if (actualVersion !== version) throw Error('安装包版本与验收源码不一致');
+      tool('/usr/bin/swift', [path.join(root,'scripts/check-mac-window.swift'), app]);
       const env = { ...process.env, XIAOXIAO_SMOKE_EXECUTABLE: path.join(app, 'Contents', 'MacOS', appName) };
       delete env.XIAOXIAO_SMOKE_QA_DIR;
       for (const suite of ['generation-smoke.cjs', 'proof-studio-smoke.cjs']) {
@@ -81,8 +92,36 @@ function releaseConfig(signer, out) {
   };
 }
 
+async function sha256(file) {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+async function verifyReceivedImage(file, team, expectedHash, run = tool, inspect = inspectDiskImage) {
+  if (expectedHash !== undefined && !/^[a-f0-9]{64}$/i.test(expectedHash)) throw Error('SHA-256 格式无效');
+  const staging = await fs.mkdtemp(path.join(os.tmpdir(), 'xiaoxiao-received-'));
+  const copy = path.join(staging, 'candidate.dmg');
+  try {
+    await fs.copyFile(file, copy);
+    const actualHash = await sha256(copy);
+    if (expectedHash !== undefined && actualHash !== expectedHash.toLowerCase()) throw Error('收到的 DMG 与发布摘要不符');
+    verifyContainer(copy, team, run);
+    await inspect(copy, team);
+    return actualHash;
+  } finally {
+    await fs.rm(staging, {recursive:true, force:true});
+  }
+}
+
 async function main(args) {
-  if (args.length && !(args.length === 1 && args[0] === '--check')) throw Error('可用选项为 --check。');
+  if (args[0] === '--verify-dmg' && [3,4].includes(args.length)) {
+    if (process.platform !== 'darwin' || process.arch !== 'arm64') throw Error('请在 Apple Silicon Mac 上验收。');
+    const hash = await verifyReceivedImage(args[1], args[2], args[3]);
+    console.log('收到的分发包通过验收', version, 'SHA-256', hash);
+    return;
+  }
+  if (args.length && !(args.length === 1 && args[0] === '--check')) throw Error('支持 --check 或 --verify-dmg <DMG> <团队 ID> [SHA-256]。');
   const {signer, profile} = preflight();
   if (args.length) return console.log('本机签名身份、公证工具和配置名称已就绪。实际凭据由 Apple 在提交时验证。');
   tool(process.execPath, [path.join(root,'scripts/build-renderer.cjs')]);
@@ -98,10 +137,11 @@ async function main(args) {
     const result = path.join(dest,dmgName);
     await fs.rename(path.join(out,dmgName),result);
     console.log('经验证的分发安装包 ' + result);
+    console.log('版本', version, '团队', signer.team, 'SHA-256', await sha256(result));
   } finally {
     await fs.rm(out, {recursive:true, force:true});
   }
 }
 
-module.exports = {selectSigner, verifySignature, certifyImage, releaseConfig};
+module.exports = {selectSigner, verifySignature, certifyImage, releaseConfig, verifyReceivedImage};
 if (require.main === module) main(process.argv.slice(2)).catch(error => {console.error(error.message); process.exitCode = 1;});

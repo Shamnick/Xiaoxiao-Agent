@@ -26,24 +26,57 @@ function allowsModel(policy,p) {
 function auditName(projectId) {
   return 'policy-audit-' + createHash('sha256').update(projectId || 'home').digest('hex');
 }
-const auditEvents = new Set(['modelAllowed','modelDenied','toolAllowed','toolDenied','approvalExpired','export']);
-function audit(store,projectId,policy,event) {
+const deliveryEvents = new Set(['fileSavedVerified','fileRecoveredVerified']);
+const auditEvents = new Set(['modelAllowed','modelDenied','toolAllowed','toolDenied','approvalExpired','export',...deliveryEvents]);
+const validHash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+const validTraceId = value => typeof value === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(value);
+
+// Apply the same field allowlist when writing and when exporting old local data.
+function auditFields(event, details) {
+  const fields = {};
+  if (validTraceId(details.traceId)) fields.traceId = details.traceId;
+  if (deliveryEvents.has(event)) {
+    if (!fields.traceId || !validHash(details.sha256) || !Number.isSafeInteger(details.bytes) || details.bytes < 0) return null;
+    fields.sha256 = details.sha256;
+    fields.bytes = details.bytes;
+  }
+  return fields;
+}
+function audit(store, projectId, policy, event, details = {}) {
   if (!policy) return;
   if (!auditEvents.has(event)) throw Error('策略事件无效');
-  const name=auditName(projectId);
-  const rows=store.read(name,[]);
-  rows.push({at:Date.now(),actor:createHash('sha256').update(os.userInfo().username).digest('hex').slice(0,16),
-    role:roleNames.has(policy.role)?policy.role:'unassigned',event,revision:policy.revision});
-  store.write(name,rows.slice(-2000));
+  const fields = auditFields(event, details);
+  if (!fields) throw Error('交付审计回执无效');
+  const name = auditName(projectId);
+  const rows = store.read(name, []);
+  rows.push({at:Date.now(), actor:digest(os.userInfo().username).slice(0,16),
+    role:roleNames.has(policy.role) ? policy.role : 'unassigned', event, revision:policy.revision, ...fields});
+  store.write(name, rows.slice(-2000));
+}
+function auditDelivery(store, projectId, policy, traceId, saved) {
+  if (!policy || saved.verification !== 'matched') return;
+  const {existence, content} = saved.evidence || {};
+  if (existence?.status !== 'present' || content?.status !== 'matched' ||
+      content.expectedSha256 !== content.observedSha256 || !validHash(content.observedSha256) ||
+      existence.bytes !== saved.bytesWritten || !Number.isSafeInteger(existence.bytes) || existence.bytes < 0) return;
+  audit(store, projectId, policy, saved.recovered ? 'fileRecoveredVerified' : 'fileSavedVerified', {
+    traceId, sha256:content.observedSha256, bytes:existence.bytes
+  });
 }
 function records(store,projectId,policy) {
   if (!['admin','reviewer'].includes(policy?.role)) throw Error('需要审阅者或管理员角色才能导出日志');
-  return store.read(auditName(projectId),[]).filter(r=>auditEvents.has(r.event) && Number.isSafeInteger(r.at) &&
-    /^[a-f0-9]{16}$/.test(r.actor) && /^[a-f0-9]{64}$/.test(r.revision)).map(r=>({
-    at:r.at,actor:r.actor,role:roleNames.has(r.role)?r.role:'unassigned',event:r.event,revision:r.revision}));
+  const exported = [];
+  for (const row of store.read(auditName(projectId), [])) {
+    if (!row || !auditEvents.has(row.event) || !Number.isSafeInteger(row.at) || typeof row.actor !== 'string' ||
+        !/^[a-f0-9]{16}$/.test(row.actor) || !validHash(row.revision)) continue;
+    const fields = auditFields(row.event, row);
+    if (fields) exported.push({at:row.at, actor:row.actor, role:roleNames.has(row.role) ? row.role : 'unassigned',
+      event:row.event, revision:row.revision, ...fields});
+  }
+  return exported;
 }
 function clear(store,projectId,policy) {
   if (policy?.role!=='admin') throw Error('需要管理员角色才能清除策略日志');
   store.remove(auditName(projectId));
 }
-module.exports={serverFingerprint,readPolicy,allowsModel,audit,records,clear};
+module.exports={serverFingerprint,readPolicy,allowsModel,audit,auditDelivery,records,clear};

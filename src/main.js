@@ -199,18 +199,18 @@ function modelScopes(input) {
   }
   return [...new Set(scopes.map(id=>id || ''))];
 }
-function checkModel(identity, scopes, log) {
+function checkModel(identity, scopes, log, auditContext) {
   for (const id of scopes) {
     const policy=policyFor(id);
     const allowed=Policy.allowsModel(policy, identity);
-    if (log || !allowed) Policy.audit(store,id,policy,allowed?'modelAllowed':'modelDenied');
+    if (log || !allowed) Policy.audit(store,id,policy,allowed?'modelAllowed':'modelDenied',auditContext);
     if (!allowed) throw Error('项目策略禁止向此模型连接发送请求');
   }
 }
-function withBudget(p, id, scopes=['']) {
+function withBudget(p, id, scopes=[''], auditContext) {
   const identity = {id,kind:p.kind,baseUrl:p.baseUrl,model:p.model};
   return {...p, beforeSubmit:operation => {
-    checkModel(identity,scopes,true);
+    checkModel(identity,scopes,true,auditContext);
     Budget.reserve(store, identity, operation);
   }};
 }
@@ -1176,7 +1176,7 @@ handle('chat:answer', (sender, { conversationId, requestId, interactionId, answe
       currentScope = scopeIdentity({ conversationId, projectId: current.projectId || '', workspace: workspaceFor(current, currentProject) });
     } catch {}
     if (policyFor(run.conversation.projectId)?.revision !== run.policyRevision || !currentScope || currentScope !== run.scopeIdentity) {
-      Policy.audit(store,run.conversation.projectId,policyFor(run.conversation.projectId),'approvalExpired');
+      Policy.audit(store,run.conversation.projectId,policyFor(run.conversation.projectId),'approvalExpired',{traceId:run.trace.id});
       const error = Object.assign(new Error('项目或工作目录已变化，待审操作已取消。请在当前范围重新发起。'), { code: 'APPROVAL_SCOPE_CHANGED' });
       run.controller.abort(error);
       throw error;
@@ -1235,7 +1235,8 @@ async function runConversation(sender, { conversationId, text, attachmentId, att
   const c = conversation(conversationId);
   if (!Array.isArray(media) || media.length > 8) throw Error('图像附件数量无效');
   const selectedRow = providerRow(c.providerId);
-  const p = withBudget(config(selectedRow), c.providerId, [c.projectId || '']);
+  const auditContext = {};
+  const p = withBudget(config(selectedRow), c.providerId, [c.projectId || ''], auditContext);
   checkModel({...p,id:c.providerId},[c.projectId || ''],false);
   if (media.length) visualContent(p, text, media);
   const scheduled = Boolean(c.scheduleId);
@@ -1292,6 +1293,7 @@ async function runConversation(sender, { conversationId, text, attachmentId, att
   run.sources = c.pendingRun.sources;
   run.metrics = c.pendingRun.metrics = emptyMetrics();
   run.trace = c.pendingRun.trace = Trace.createTrace(continuation?.checkpoint.trace);
+  auditContext.traceId = run.trace.id;
   const publishTrace = () => emit({type:'trace', trace:run.trace});
   const priorPartial = c.pendingRun.partial;
   run.updates = c.pendingRun.updates;
@@ -1384,7 +1386,16 @@ async function runConversation(sender, { conversationId, text, attachmentId, att
         Trace.delivery(run.trace, artifacts.findIndex(file => file.path === saved.path), saved);
         persist(c);
         publishTrace();
-        return { saved: true, filename: path.basename(saved.path), bytesWritten: saved.bytesWritten, verification: saved.verification, evidence: saved.evidence };
+        // The file and its conversation receipt already exist at this point.
+        // An audit write failure must not invite a second file write.
+        let auditWarning;
+        try {
+          Policy.auditDelivery(store, c.projectId, initialPolicy, run.trace.id, saved);
+        } catch {
+          auditWarning = '文件已保存，项目审计记录写入失败';
+          onEvent({type:'status', text:auditWarning});
+        }
+        return { saved: true, ...(auditWarning && {auditWarning}), filename: path.basename(saved.path), bytesWritten: saved.bytesWritten, verification: saved.verification, evidence: saved.evidence };
       } });
     }
     const sourceTool = projectSourceTool(activeProject?.sources);
@@ -1499,7 +1510,7 @@ async function runConversation(sender, { conversationId, text, attachmentId, att
       ...tool, execute: (...args) => {
         const policy = policyFor(c.projectId);
         const allowed = policy?.revision === initialPolicy?.revision && (!policy || policy.tools.includes(tool.name));
-        Policy.audit(store,c.projectId,policy,allowed?'toolAllowed':'toolDenied');
+        Policy.audit(store,c.projectId,policy,allowed?'toolAllowed':'toolDenied',auditContext);
         if (!allowed) throw Error('项目工具策略已变更，请重新发起任务');
         return tool.execute(...args);
       }

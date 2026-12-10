@@ -7,6 +7,7 @@ const path = require('node:path');
 const os = require('node:os');
 const http = require('node:http');
 const {once} = require('node:events');
+const {createHash} = require('node:crypto');
 
 (async () => {
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'xiaoxiao-policy-'));
@@ -19,8 +20,19 @@ const {once} = require('node:events');
     for await (const chunk of req) raw+=chunk;
     const body=JSON.parse(raw);
     seen.push(body.tools?.map(t=>t.function.name) || []);
-    const message={role:'assistant',tool_calls:[{id:'approved-write',function:{name:'write_file',arguments:JSON.stringify({path:'result.txt',content:secret})}}]};
-    res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({choices:[{message,finish_reason:'tool_calls'}]}));
+    let message;
+    if (body.messages.at(-1).role === 'tool') {
+      message = {role:'assistant',content:'已收到保存回执'};
+    } else {
+      const save = seen.at(-1).includes('save_artifact');
+      const args = save ? {filename:'private-delivery.txt',content:secret} : {path:'result.txt',content:secret};
+      message = {role:'assistant', tool_calls:[{id:'fixture-call', function:{
+        name:save ? 'save_artifact' : 'write_file', arguments:JSON.stringify(args)
+      }}]};
+    }
+    res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({
+      choices:[{message,finish_reason:message.tool_calls ? 'tool_calls' : 'stop'}]
+    }));
   });
   try {
     server.listen(0,'127.0.0.1');
@@ -62,12 +74,36 @@ const {once} = require('node:events');
     for(const id of ['A','B']) assert.deepEqual(await fs.readdir(path.join(dir,id)),[]);
     await assert.rejects(page.evaluate(()=>nova.policy.export('B')),/角色/);
     await assert.rejects(page.evaluate(()=>nova.policy.clear('B')),/角色/);
+    policy.projects.A.roles.admin.tools = ['save_artifact'];
+    store.write('managed-policy',policy);
+    const artifactPath = path.join(dir,'private-delivery.txt');
+    await app.evaluate(({dialog},filePath) => {dialog.showSaveDialog = async () => ({canceled:false,filePath});},artifactPath);
+    const delivered = await send(a);
+    const deliveredTrace = delivered.conversation.messages.at(-1).trace.id;
+    const actualBytes = await fs.readFile(artifactPath);
+    assert.equal(actualBytes.toString(), secret);
+    const actualHash = createHash('sha256').update(actualBytes).digest('hex');
+    await app.evaluate(({dialog}) => {dialog.showSaveDialog = async () => ({canceled:true});});
+    const canceled = await send(a);
+    const canceledTrace = canceled.conversation.messages.at(-1).trace.id;
+    assert.notEqual(canceledTrace, deliveredTrace);
     const target=path.join(dir,'audit.json');
     await app.evaluate(({dialog},file)=>{dialog.showSaveDialog=async()=>({canceled:false,filePath:file});},target);
     await page.evaluate(()=>nova.policy.export('A'));
     const exported=await fs.readFile(target,'utf8');
     assert(!exported.includes(secret) && !exported.includes(dir) && !exported.includes(model.baseUrl));
-    assert(JSON.parse(exported).some(e=>e.event==='approvalExpired'));
+    const log = JSON.parse(exported);
+    assert(!exported.includes('private-delivery.txt'));
+    assert(log.some(e=>e.event==='approvalExpired'));
+    const files = log.filter(r => r.event === 'fileSavedVerified');
+    assert.equal(files.length,1);
+    assert.deepEqual([files[0].traceId,files[0].sha256,files[0].bytes,files[0].role],
+      [deliveredTrace,actualHash,actualBytes.length,'admin']);
+    for (const traceId of [deliveredTrace,canceledTrace]) {
+      assert(log.some(r => r.event === 'toolAllowed' && r.traceId === traceId));
+      assert(log.some(r => r.event === 'modelAllowed' && r.traceId === traceId));
+    }
+
     await page.evaluate(()=>nova.policy.clear('A'));
     await page.evaluate(()=>nova.policy.export('A'));
     assert.deepEqual(JSON.parse(await fs.readFile(target,'utf8')),[]);
@@ -78,7 +114,8 @@ const {once} = require('node:events');
     await page.evaluate(() => nova.policy.export('B'));
     const projectB = JSON.parse(await fs.readFile(target, 'utf8'));
     assert(projectB.some(row => row.event === 'modelDenied'));
-    assert(!projectB.some(row => row.event === 'approvalExpired'));
+    assert(!projectB.some(row => row.event === 'approvalExpired' || row.traceId === deliveredTrace ||
+      row.sha256 === actualHash || row.traceId === canceledTrace));
     await assert.rejects(page.evaluate(() => nova.policy.clear('B')), /管理员/);
 
     // The role may change while a native save dialog is waiting for the user.
