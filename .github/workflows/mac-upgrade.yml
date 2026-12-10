@@ -32,7 +32,7 @@ jobs:
           mkdir "$RUNNER_TEMP/previous"
           git archive "$PREVIOUS_COMMIT" | tar -x -C "$RUNNER_TEMP/previous"
           for tree in "$RUNNER_TEMP/previous" "$GITHUB_WORKSPACE"; do
-            (cd "$tree" && npm ci --ignore-scripts && node node_modules/electron/install.js && npm run dist:mac)
+            (cd "$tree" && npm ci --ignore-scripts && node node_modules/electron/install.js && npm run dist:mac -- --publish never)
           done
       - name: Install from the trial DMG and launch a visible window
         shell: bash
