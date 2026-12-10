@@ -1,0 +1,55 @@
+name: Mac trial installation and recovery
+on:
+  workflow_dispatch:
+    inputs:
+      previous_commit:
+        description: Earlier release commit (full SHA)
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  install-and-upgrade:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Check the baseline and prepare the two builds
+        env:
+          PREVIOUS_COMMIT: ${{ inputs.previous_commit }}
+        shell: bash
+        run: |
+          test "$(uname -m)" = arm64
+          [[ "$PREVIOUS_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$PREVIOUS_COMMIT" HEAD
+          mkdir "$RUNNER_TEMP/previous"
+          git archive "$PREVIOUS_COMMIT" | tar -x -C "$RUNNER_TEMP/previous"
+          for tree in "$RUNNER_TEMP/previous" "$GITHUB_WORKSPACE"; do
+            (cd "$tree" && npm ci --ignore-scripts && node node_modules/electron/install.js && npm run pack)
+          done
+      - name: Install the trial bundle and launch a visible window
+        run: |
+          test ! -e '/Applications/Xiaoxiao Agent.app'
+          python3 scripts/install-mac.py 'dist/mac-arm64/Xiaoxiao Agent.app' --local
+          swift scripts/check-mac-window.swift '/Applications/Xiaoxiao Agent.app'
+      - name: Generate and open PDFs with the installed app and a loopback service
+        run: node scripts/phase-two-model-qa.cjs
+      - name: Check policy isolation in the installed app
+        env:
+          XIAOXIAO_SMOKE_EXECUTABLE: /Applications/Xiaoxiao Agent.app/Contents/MacOS/Xiaoxiao Agent
+        run: node scripts/project-policy-smoke.cjs
+      - name: Interrupt installation and verify user data across rollback
+        run: |
+          previous="$RUNNER_TEMP/previous/dist/mac-arm64/Xiaoxiao Agent.app"
+          installed='/Applications/Xiaoxiao Agent.app'
+          python3 scripts/install-recovery-smoke.py "$previous" "$installed"
+          export XIAOXIAO_OLD_EXECUTABLE="$previous/Contents/MacOS/Xiaoxiao Agent"
+          export XIAOXIAO_SMOKE_EXECUTABLE="$installed/Contents/MacOS/Xiaoxiao Agent"
+          node scripts/upgrade-recovery-smoke.cjs
