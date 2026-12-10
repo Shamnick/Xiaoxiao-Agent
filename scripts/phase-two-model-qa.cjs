@@ -20,6 +20,15 @@ const revision = '改到周五，删去预算和金额，保留活动名和地�
 const live = process.argv.slice(2).includes('--live');
 const sourceBuild = process.argv.slice(2).includes('--source');
 if (process.argv.slice(2).some(arg => !['--live', '--source'].includes(arg))) throw Error('支持 --live 和 --source，默认对安装版运行本地测试。');
+const liveBudgetFen = 2000;
+
+function verifiedRequestBound(value) {
+  const fen = Number(value);
+  if (!Number.isSafeInteger(fen) || fen < 1 || fen > liveBudgetFen) {
+    throw Error('真测需要经核实的单次费用上界（1 至 2000 分）。');
+  }
+  return fen;
+}
 
 async function fixture() {
   const server = http.createServer(async (req, res) => {
@@ -59,7 +68,7 @@ function inspectPdf(file, revised) {
 // credentials stay in Electron. The report contains timings/counts only.
 async function instrument({app, safeStorage, dialog, shell}, opts) {
   const io = process.getBuiltinModule('node:fs');
-  const { baseUrl, profile, name, output, live, ledger, unitRate, restarted, costBoundFen, cumulative } = opts;
+  const { baseUrl, profile, name, output, live, ledger, restarted, costBoundFen, cumulative, liveBudgetFen } = opts;
   const nativeFetch = globalThis.fetch.bind(globalThis);
   const headers = {};
   if (live) {
@@ -71,15 +80,7 @@ async function instrument({app, safeStorage, dialog, shell}, opts) {
     const response = await nativeFetch(new URL('/v1/usage',baseUrl),{headers,redirect:'error',signal:AbortSignal.timeout(12000)});
     if (!response.ok) throw Error('额度查询返回 HTTP '+response.status);
     const usage = await response.json();
-    if (preflight) {
-      if (usage.isValid !== true) throw Error('测试 Key 当前不可用');
-      if (!costBoundFen && (usage.mode !== 'quota_limited' || !Number.isFinite(usage.quota?.remaining) ||
-            usage.quota.remaining <= 0 || usage.unit !== opts.expectedUnit ||
-            !(unitRate > 0) || usage.quota.remaining * unitRate > 20)) {
-        throw Error('需要核实当前分组的单次费用上界，或采用人民币 20 元以内的有效剩余额度。');
-      }
-    }
-    globalThis.qaRemaining = usage.quota?.remaining;
+    if (preflight && usage.isValid !== true) throw Error('测试 Key 当前不可用');
     return typeof usage.quota?.used === 'number' ? usage.quota.used : null;
   };
   const rename = io.promises.rename.bind(io.promises);
@@ -98,6 +99,7 @@ async function instrument({app, safeStorage, dialog, shell}, opts) {
     if(init.signal?.aborted) throw init.signal.reason;
     const entries=io.readFileSync(ledger,'utf8').trim().split('\n').filter(Boolean);
     if(entries.length>=12 || calls>=4) throw Error('达到验收请求数上限');
+    delete body.max_tokens;
     body.max_completion_tokens=768;
     const serialized = JSON.stringify(body);
     if (Buffer.byteLength(serialized) > 8192) throw Error('验收请求正文超过 8192 字节');
@@ -105,18 +107,9 @@ async function instrument({app, safeStorage, dialog, shell}, opts) {
       const prior = JSON.parse(io.readFileSync(cumulative,'utf8'));
       // A reservation is never released for cancellations, transport errors or
       // crashes. Repeated invocations share the same phase-two budget ledger.
-      const next = costBoundFen || 0;
-      if (prior.mode !== (costBoundFen ? 'rate' : 'key') || !Number.isSafeInteger(prior.fen) ||
-          prior.fen < 0 || prior.fen + next > 2000) throw Error('费用预留达到本轮总预算或核算方式已更改');
-      if (!costBoundFen) {
-        const used = await getUsage();
-        if (!Number.isFinite(used) || used < 0 || !Number.isFinite(prior.firstUsed ?? used) ||
-            used < (prior.firstUsed ?? used) || (used - (prior.firstUsed ?? used) + globalThis.qaRemaining) * unitRate > 20) {
-          throw Error('测试 Key 的累计用量或额度已变化，需重新核对本轮上限');
-        }
-        prior.firstUsed ??= used;
-      }
-      io.writeFileSync(cumulative+'.tmp',JSON.stringify({...prior,fen:prior.fen+next}),{mode:0o600});
+      if (prior.mode !== 'rate' || !Number.isSafeInteger(prior.fen) ||
+          prior.fen < 0 || prior.fen + costBoundFen > liveBudgetFen) throw Error('费用预留达到本轮总预算或核算方式已更改');
+      io.writeFileSync(cumulative+'.tmp',JSON.stringify({...prior,fen:prior.fen+costBoundFen}),{mode:0o600});
       io.renameSync(cumulative+'.tmp',cumulative);
     }
     const start=Date.now();
@@ -157,22 +150,14 @@ async function main() {
   const ledger=path.join(reportDir,'requests.jsonl');
   await fs.writeFile(ledger,'',{mode:0o600,flag:'wx'});
   const report={schema:1,suite:'workshop-pdf-v1',protocol:'openai-compatible',modelVersion:live?null:'fixture-v1',model,mode:live?'live':'fixture',build:sourceBuild?'source':'packaged',cases:[],requests:0};
-  const unitRate=Number(process.env.XIAOXIAO_QA_CNY_PER_UNIT_CEILING);
-  const expectedUnit=process.env.XIAOXIAO_QA_BILLING_UNIT;
-  const costBoundFen = Number(process.env.XIAOXIAO_QA_MAX_FEN_PER_REQUEST || 0);
   const cumulative = path.join(reportRoot, 'budget.json');
   const lock = path.join(reportRoot, '.running');
   let local, app, budgetLock;
   try {
+    const costBoundFen = live ? verifiedRequestBound(process.env.XIAOXIAO_QA_MAX_FEN_PER_REQUEST) : null;
     let provider;
     if(live){
-      if (!Number.isSafeInteger(costBoundFen) || costBoundFen < 0 || costBoundFen > 2000 ||
-          (!costBoundFen && (!expectedUnit || !Number.isFinite(unitRate) || unitRate <= 0))) {
-        throw Error('须先提供核实过的单次费用上界或额度单位换算上界');
-      }
       budgetLock = await fs.open(lock,'wx',0o600);
-      // Tie a hard-quota run to one credential even across process restarts.
-      // The encrypted credential itself is never copied into the budget report.
       const source=path.join(os.homedir(),'Library/Application Support/Xiaoxiao Agent/providers.json');
       const row=JSON.parse(await fs.readFile(source,'utf8')).find(x=>x.name==='测试' && x.model===model && x.kind==='openai-compatible');
       const approvedOrigin = (process.env.XIAOXIAO_QA_APPROVED_ORIGIN ||
@@ -180,13 +165,11 @@ async function main() {
       const origin = new URL(approvedOrigin);
       if (origin.protocol !== 'https:' || origin.origin !== approvedOrigin || !row?.encrypted || !row.apiKey ||
           ![approvedOrigin, approvedOrigin + '/v1'].includes(row.baseUrl.replace(/\/+$/, ''))) throw Error('测试连接与已授权网关不匹配');
-      const keyFingerprint = require('node:crypto').createHash('sha256').update(row.apiKey).digest('hex');
-      const mode = costBoundFen ? 'rate' : 'key';
       try {
-        await fs.writeFile(cumulative,JSON.stringify({mode,fen:0,keyFingerprint}),{flag:'wx',mode:0o600});
+        await fs.writeFile(cumulative,JSON.stringify({mode:'rate',fen:0}),{flag:'wx',mode:0o600});
       } catch (error) { if (error.code !== 'EEXIST') throw error; }
       const prior = JSON.parse(await fs.readFile(cumulative,'utf8'));
-      if (prior.mode !== mode || (mode === 'key' && prior.keyFingerprint !== keyFingerprint)) throw Error('本轮费用记录绑定了不同的核算方式或测试 Key');
+      if (prior.mode !== 'rate') throw Error('旧预算记录使用配额核算，请先对账并核实剩余人民币预算。');
       provider={id:'qa',model,kind:row.kind,name:row.name,baseUrl:row.baseUrl.replace(/\/+$/,''),stream:true,encrypted:true,apiKey:row.apiKey};
     }else{
       local=await fixture();
@@ -218,7 +201,7 @@ async function main() {
             if(event.type==='text' && event.text?.trim()) window.qaFirstTextAt ??= Date.now();
           });
         });
-        const info=await app.evaluate(instrument,{baseUrl:provider.baseUrl,output,name,profile:path.join(data,'providers.json'),live,unitRate,expectedUnit,ledger,restarted,costBoundFen,cumulative});
+        const info=await app.evaluate(instrument,{baseUrl:provider.baseUrl,output,name,profile:path.join(data,'providers.json'),live,ledger,restarted,costBoundFen,cumulative,liveBudgetFen});
         if (!restarted) before=info.before;
         report.version=info.version;
       };
@@ -281,12 +264,14 @@ async function main() {
     report.error=String(error.message).split('\n')[0].slice(0,240);
     throw error;
   }finally{
+    const attempts = (await fs.readFile(ledger,'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
     for (const sample of report.cases) {
+      sample.requests = attempts.filter(entry => entry.scenario === sample.name).length;
       const bytes = await fs.readFile(path.join(reportDir,sample.name,'workshop.pdf.writes'),'utf8').catch(e=>{if(e.code==='ENOENT')return '';throw e;});
       sample.installedFiles = bytes.split('\n').filter(Boolean).length;
     }
     report.summary = require('./evaluation-report.cjs').aggregate([report]);
-    report.requests=(await fs.readFile(ledger,'utf8')).trim().split('\n').filter(Boolean).length;
+    report.requests=attempts.length;
     await fs.writeFile(path.join(reportDir,'report.json'),JSON.stringify(report,null,2)+'\n');
     console.log(reportDir, report.cases.filter(x=>x.passed).length+'/'+scenarioNames.length,'cases;',report.requests,'transport requests;',report.mode);
     try{await app?.close();}finally{
@@ -295,4 +280,5 @@ async function main() {
     }
   }
 }
-main().catch(error=>{console.error(String(error.message).split('\n')[0]);process.exitCode=1;});
+module.exports = {verifiedRequestBound};
+if (require.main === module) main().catch(error=>{console.error(String(error.message).split('\n')[0]);process.exitCode=1;});

@@ -8,6 +8,8 @@ function aggregate(reports) {
   for (const report of reports) {
     if (report.schema !== 1 || !['fixture','live'].includes(report.mode)) continue;
     for (const sample of report.cases) {
+      // A blocked preflight or failed launcher did not exercise a real model.
+      if (report.mode === 'live' && (report.requests === 0 || sample.requests === 0)) continue;
       const identity = {mode:report.mode,protocol:report.protocol,model:report.model,modelVersion:report.modelVersion ?? null,
         appVersion:report.version,build:report.build,suite:report.suite,scenario:sample.name};
       const key = JSON.stringify(identity);
