@@ -41,7 +41,7 @@ async function main() {
     async function sendWaiting() {
       await page.locator('#prompt').fill('验证连接');
       await page.locator('#prompt').press('Enter');
-      await page.locator('#runStatus').filter({hasText:'正在读取系统保存的模型密钥'}).waitFor();
+      await page.locator('#runOverviewStatus').filter({hasText:'正在读取系统保存的模型密钥'}).waitFor();
       const active = await page.evaluate(() => nova.chat.runs());
       assert.equal(active.length,1);
       return active[0].conversationId;

@@ -16,6 +16,7 @@ const { Store } = require('../src/store');
   const releaseFirst = Promise.withResolvers();
   const releaseHeaders = Promise.withResolvers();
   const releaseFile = Promise.withResolvers();
+  const releaseFinal = Promise.withResolvers();
   const requests = [];
   const initialPdf = '秋季工作坊在一楼展厅举行。活动安排在周四，预算 500 元，做成一页 PDF。';
   const changePdf = '改到周五并删掉预算';
@@ -60,6 +61,12 @@ const { Store } = require('../src/store');
         return;
       } else if (message.content === changePdf) {
         event({tool_calls:[{index:0,id:'pdf-save',function:{name:'save_artifact',arguments:JSON.stringify({filename:'活动安排.pdf',content:'# 秋季工作坊\n\n地点：一楼展厅。日期：周五。'})}}]}, 'tool_calls');
+      } else if (message.tool_call_id === 'save') {
+        const receipt = JSON.parse(message.content);
+        assert.equal(receipt.verification, 'matched');
+        event({content:'文件已写入，正在核对。'});
+        await releaseFinal.promise;
+        event({content:'网页已保存。'}, 'stop');
       } else if (message.tool_call_id === 'pdf-save') {
         assert.equal(JSON.parse(message.content).verification,'matched');
         event({content:'活动安排已保存。'}, 'stop');
@@ -158,7 +165,7 @@ const { Store } = require('../src/store');
     assert(await page.locator('#stop').isEnabled(), 'First text is visible before the server completes the turn');
     await page.locator('#prompt').fill(addition);
     await page.locator('#prompt').press('Enter');
-    await page.getByText('补充要求 · 已排队，等待下一次请求', {exact:true}).waitFor();
+    await page.locator('#chat').getByText('补充要求 · 已排队，等待下一次请求', {exact:true}).waitFor();
     assert.equal(requests.length,1);
     const choose = target => app.evaluate(({dialog,shell},file) => {
       dialog.showSaveDialog = async () => ({canceled:false,filePath:file});
@@ -166,11 +173,14 @@ const { Store } = require('../src/store');
     },target);
     await choose(artifactPath);
     releaseFirst.resolve();
-    await page.getByText('补充要求 · 正在等待服务响应', {exact:true}).waitFor();
+    await page.locator('#chat').getByText('补充要求 · 正在等待服务响应', {exact:true}).waitFor();
     releaseHeaders.resolve();
-    await page.locator('#runStatus').filter({hasText:'正在生成文件内容'}).waitFor();
-    await page.getByText('补充要求 · 模型服务已响应', {exact:true}).waitFor();
+    await page.locator('#runOverviewStatus').filter({hasText:'正在生成文件内容'}).waitFor();
+    await page.locator('#chat').getByText('补充要求 · 模型服务已响应', {exact:true}).waitFor();
     releaseFile.resolve();
+    await page.locator('#runOverviewDeliveries').getByText('已交付 1 件', {exact:true}).waitFor();
+    assert.equal((await page.evaluate(()=>nova.chat.runs())).find(run=>run.conversationId).deliveryCount,1);
+    releaseFinal.resolve();
     const open = page.getByRole('button',{name:'打开 · 骑行.html',exact:true});
     await open.click();
     assert.equal(await app.evaluate(()=>globalThis.openedChatArtifact),artifactPath);
@@ -227,7 +237,7 @@ const { Store } = require('../src/store');
       for (const term of ['秋季工作坊','一楼展厅','周五']) assert(contents.includes(term), term);
       assert.doesNotMatch(contents, /周四|预算|500/);
     }
-    await page.getByText('立即改向 · 模型服务已响应', {exact:true}).waitFor();
+    await page.locator('#chat').getByText('立即改向 · 模型服务已响应', {exact:true}).waitFor();
     assert.equal(requests.length,10);
     await fs.mkdir(pdfOutput);
     const send = async prompt => {
@@ -351,7 +361,7 @@ const { Store } = require('../src/store');
     }
     console.log('PASS: Chat first SSE text before completion, mid-stream instructions, tool input progress, standalone HTML file delivery, open action legacy reply export, and retaining a saved file across two truncated replies and manual resumes. PDF generation, redirect, cancel and restart recovery verified against the real files and save counts.');
   } finally {
-    releaseFirst.resolve(); releaseHeaders.resolve(); releaseFile.resolve();
+    releaseFirst.resolve(); releaseHeaders.resolve(); releaseFile.resolve(); releaseFinal.resolve();
     await app?.close(); server.closeAllConnections(); server.close();
     await fs.rm(dir,{recursive:true,force:true});
   }

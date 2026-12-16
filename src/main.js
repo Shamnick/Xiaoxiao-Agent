@@ -168,8 +168,8 @@ function sendToWindow(channel, payload) {
   if (contents && !contents.isDestroyed() && contents.getURL() === pageUrl) contents.send(channel, payload);
 }
 
-function runSnapshot({ conversationId, requestId, text, status, interaction, stopping, finishing, steerable, updates, metrics, trace, sources }) {
-  return { conversationId, requestId, text, status, interaction, stopping, finishing, steerable, updates, metrics, trace, sources };
+function runSnapshot({ conversationId, requestId, text, status, interaction, stopping, finishing, steerable, updates, metrics, trace, sources, startedAt, deliveryCount }) {
+  return { conversationId, requestId, text, status, interaction, stopping, finishing, steerable, updates, metrics, trace, sources, startedAt, deliveryCount };
 }
 const encrypted=()=>safeStorage.isEncryptionAvailable()&&(process.platform!=='linux'||safeStorage.getSelectedStorageBackend()!=='basic_text');
 function seal(value){
@@ -1270,7 +1270,7 @@ async function runConversation(sender, { conversationId, text, attachmentId, att
   const run = {
     controller, signal, conversation: c, closed: Promise.withResolvers(), conversationId, requestId, senderId: sender?.id,
     workspace, policyRevision:policyFor(c.projectId)?.revision, scopeIdentity: scopeIdentity({ conversationId, projectId: c.projectId || '', workspace }), scheduleId: c.scheduleId,
-    text: '', status: '正在准备', interaction: null, stopping: false, steerable: !scheduled, updates: []
+    text: '', status: '正在准备', interaction: null, stopping: false, steerable: !scheduled, updates: [], startedAt: Date.now(), deliveryCount: 0
   };
   const emit = event => notify(run, event);
   const resumedFrom = continuation?.checkpoint.originalUserIndex;
@@ -1290,11 +1290,12 @@ async function runConversation(sender, { conversationId, text, attachmentId, att
   const input = continuation?.text || text;
   history.push(currentMedia?.length ? visualContent(p, input, currentMedia)[0] : { role: 'user', content: input });
   c.pendingRun = beginCheckpoint(c.messages.length, continuation);
+  run.deliveryCount = c.pendingRun.artifacts?.length || 0;
   run.sources = c.pendingRun.sources;
   run.metrics = c.pendingRun.metrics = emptyMetrics();
   run.trace = c.pendingRun.trace = Trace.createTrace(continuation?.checkpoint.trace);
   auditContext.traceId = run.trace.id;
-  const publishTrace = () => emit({type:'trace', trace:run.trace});
+  const publishTrace = () => emit({type:'trace', trace:run.trace, deliveryCount:run.deliveryCount});
   const priorPartial = c.pendingRun.partial;
   run.updates = c.pendingRun.updates;
   const receipts = new Map(run.updates.map(row => [row, row.delivery || 'queued']));
@@ -1383,6 +1384,7 @@ async function runConversation(sender, { conversationId, text, attachmentId, att
         if (saved.canceled) return { canceled: true, saved: false };
         const artifacts = c.pendingRun.artifacts ||= [];
         if (!artifacts.some(file => file.path === saved.path)) artifacts.push({ path: saved.path, name: path.basename(saved.path) });
+        run.deliveryCount = artifacts.length;
         Trace.delivery(run.trace, artifacts.findIndex(file => file.path === saved.path), saved);
         persist(c);
         publishTrace();

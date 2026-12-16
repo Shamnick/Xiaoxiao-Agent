@@ -16,6 +16,7 @@ let previewScroll = null;
 const runs = new Map();
 const unsent = new Map();
 let missingReferences = [], draftsReady = false;
+let runClockTimer = null, runClockConversationId = '';
 function composerDraft() {
   return { text: $('prompt').value, attachments, missing: missingReferences, skillIds,
     providerId: $('modelSelect').value, agent: $('agent').checked, planning };
@@ -135,10 +136,11 @@ function update() {
   $('steerNow').disabled = $('steer').disabled;
   $('send').hidden = busy;
   $('returnPresence').dataset.activity = run?.interaction ? 'waiting' : run ? 'responding' : 'idle';
-  $('runBadge').hidden = !disabled;
+  $('runBadge').hidden = !disabled || Boolean(run && !presence.isHome() && !$('chatColumn').hidden);
   $('runBadge').classList.toggle('needs-input', Boolean(run?.interaction));
   const label = run ? runStatus(run) : locked ? '正在保存' : '';
   if ($('runStatus').textContent !== label) $('runStatus').textContent = label;
+  renderRunOverview(run);
   modelPicker.update(disabled);
   for (const id of ['findHistory', 'newProject', 'openFolder', 'heroOpenFolder', 'editProject', 'newChat', 'settings', 'settingsCompact', 'schedulesButton', 'schedulesCompact', 'connectModel']) $(id).disabled = locked;
   $('resumePanel').hidden = busy || !current?.messages?.at(-1)?.recovery;
@@ -175,6 +177,46 @@ async function action(fn) {
   finally { locked = false; update(); }
 }
 function scrollBottom() { const box = $('scrollArea'); box.scrollTop = box.scrollHeight; }
+function renderRunOverview(run) {
+  const panel = $('runOverview');
+  const visible = Boolean(run && !presence.isHome() && !$('chatColumn').hidden);
+  panel.hidden = !visible;
+  if (!visible) {
+    if (runClockTimer) clearInterval(runClockTimer);
+    runClockTimer = null;
+    runClockConversationId = '';
+    return;
+  }
+  const startedAt = Number(run.startedAt) || Date.now();
+  $('runOverviewElapsed').textContent = RunOverview.formatElapsed(startedAt);
+  if (runClockConversationId !== run.conversationId || !runClockTimer) {
+    if (runClockTimer) clearInterval(runClockTimer);
+    runClockConversationId = run.conversationId;
+    const tick = () => {
+      const active = currentRun();
+      if (active?.conversationId === runClockConversationId) {
+        $('runOverviewElapsed').textContent = RunOverview.formatElapsed(Number(active.startedAt) || Date.now());
+      }
+    };
+    tick();
+    runClockTimer = setInterval(tick, 1000);
+  }
+  $('runOverviewStatus').textContent = runStatus(run);
+  $('runOverviewActivity').textContent = RunOverview.activity(run, toolLabels, runStatus(run));
+  $('runOverviewRecords').textContent = `运行记录 ${Number.isSafeInteger(run.trace?.count) ? run.trace.count : 0}`;
+  const deliveries = Number.isSafeInteger(run.deliveryCount) ? run.deliveryCount : 0;
+  $('runOverviewDeliveries').hidden = deliveries === 0;
+  $('runOverviewDeliveries').textContent = `已交付 ${deliveries} 件`;
+  const updates = Array.isArray(run.updates) ? run.updates : [];
+  const latest = updates.at(-1);
+  $('runOverviewSteering').hidden = !latest;
+  $('runOverviewSteering').textContent = RunOverview.steering(latest);
+  $('runOverviewSteering').title = latest ? SteeringUpdates.title(latest, true) : '';
+  panel.classList.toggle('needs-input', Boolean(run.interaction));
+  $('runOverviewStop').disabled = !run || run.starting || run.stopping || run.finishing;
+  $('runOverviewStop').hidden = Boolean(run.interaction);
+  $('runOverviewDetails').setAttribute('aria-expanded', String(taskPaneOpen && inspectorTab === 'task'));
+}
 function nearBottom() {
   const box = $('scrollArea');
   return box.scrollHeight - box.clientHeight - box.scrollTop < 100;
@@ -624,6 +666,7 @@ function syncTaskPane() {
   $('changesShortcut').setAttribute('aria-expanded', String(taskVisible));
   $('toggleTaskPane').hidden = !available;
   $('toggleTaskPane').setAttribute('aria-expanded', String(taskVisible));
+  $('runOverviewDetails').setAttribute('aria-expanded', String(Boolean(currentRun() && taskVisible)));
   $('workspaceBrowserButton').hidden = $('workspaceGitButton').hidden = $('projectSearchButton').hidden = $('openProjectPreview').hidden = !hasFiles;
   $('developmentMode').hidden = !hasFiles || !desktopSplit.matches;
   $('workspaceBrowserButton').setAttribute('aria-expanded', String(filesVisible));
@@ -1184,12 +1227,15 @@ function renderActivity() {
     return item;
   }));
   $('sourceEvidenceBlock').hidden = !sources.length;
-  $('activityPanel').hidden = !journal.length && !sources.length;
+  $('activityPanel').hidden = !journal.length && !sources.length && !run;
+  $('activityEmpty').hidden = Boolean(journal.length || sources.length || !run);
+  $('activityEmpty').textContent = run ? '运行记录会随工具调用、补充指令和文件交付实时更新。' : '';
   $('activityCount').textContent = `${journal.length} 项活动${sources.length ? ` · ${sources.length} 份资料` : ''}`;
   const lastConflict = journal.findLast(tool => tool.outcome === 'conflict');
   const conflictDetail = lastConflict ? `${lastConflict.workspaceFile ? `${lastConflict.workspaceFile} 在审阅期间发生变化。` : '工作目录在审阅期间发生变化。'}已保留磁盘上的版本。` : '';
   $('writeConflict').hidden = !lastConflict;
   if ($('writeConflictDetail').textContent !== conflictDetail) $('writeConflictDetail').textContent = conflictDetail;
+  renderRunOverview(run);
   syncTaskPane();
 }
 function renderUpdates(article, updates = [], running = true) {
@@ -1731,14 +1777,23 @@ document.addEventListener('keydown', event => {
   $(target).click();
 });
 $('stop').onclick = $('stopPending').onclick = async () => {
+  await stopCurrentRun();
+};
+async function stopCurrentRun() {
   const run = currentRun();
   if (!run || run.starting || run.stopping || run.finishing) return;
-  $('stop').disabled = $('stopPending').disabled = true;
+  $('stop').disabled = $('stopPending').disabled = $('runOverviewStop').disabled = true;
   try {
     await api.chat.stop({ conversationId: run.conversationId, requestId: run.requestId });
   } catch (error) {
     if (run === currentRun()) showError(error);
   } finally { update(); }
+}
+$('runOverviewStop').onclick = () => { void stopCurrentRun(); };
+$('runOverviewDetails').onclick = () => {
+  setTaskPane(true, 'task');
+  renderRunOverview(currentRun());
+  $('activityPanel').scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
 };
 
 let displayedInteractionId;
@@ -1880,7 +1935,7 @@ function handleRunEvent(event) {
   let run = runs.get(conversationId);
   if (type === 'started') {
     const submission = run?.requestId === requestId && run.starting ? run : null;
-    runs.set(conversationId, { ...event.run, tools: event.conversation.pendingRun?.tools || [] });
+    runs.set(conversationId, { ...event.run, startedAt: event.run.startedAt || Date.now(), tools: event.conversation.pendingRun?.tools || [] });
     upsert(event.conversation);
     if (submission) {
       if (visible) {
@@ -1920,7 +1975,11 @@ function handleRunEvent(event) {
   }
   if (type === 'trace') {
     run.trace = event.trace;
-    if (visible) renderRunTrace(streamContent?.parentElement, run.trace);
+    if (Number.isSafeInteger(event.deliveryCount)) run.deliveryCount = event.deliveryCount;
+    if (visible) {
+      renderRunTrace(streamContent?.parentElement, run.trace);
+      renderRunOverview(run);
+    }
     return;
   }
   if (type === 'metrics') {
@@ -1937,6 +1996,7 @@ function handleRunEvent(event) {
       if (run === currentRun()) {
         const follow = nearBottom();
         updateStream(run);
+        renderRunOverview(run);
         if (follow) scrollBottom();
       }
     };
@@ -1983,6 +2043,7 @@ function handleRunEvent(event) {
       });
       if (changes.length) $('steeringNotice').textContent = changes.join('。');
     }
+    if (visible) renderRunOverview(run);
   } else if (type === 'stopping' || type === 'interaction') {
     const focusWasInside = visible && (workspaceReview.pendingOpen() || $('interactionPanel').contains(document.activeElement));
     if (type === 'stopping') run.stopping = true;
@@ -2006,7 +2067,11 @@ const unsubscribe = api.chat.onEvent(event => {
   if (initialEvents) initialEvents.push(event);
   else handleRunEvent(event);
 });
-window.addEventListener('beforeunload', () => { persistDraft(viewKey(), composerDraft()); unsubscribe(); });
+window.addEventListener('beforeunload', () => {
+  if (runClockTimer) clearInterval(runClockTimer);
+  persistDraft(viewKey(), composerDraft());
+  unsubscribe();
+});
 $('composer').onsubmit = event => {
   event.preventDefault();
   const run = currentRun();
@@ -2065,7 +2130,7 @@ async function sendMessage(text, resume = false, media = [], fromComposer = true
     systemEdits.delete(conversationId);
     const requestId = crypto.randomUUID();
     const attachmentIds = attachments.map(item => item.id);
-    submission = { conversationId, requestId, attachmentIds, resume, sourceText, starting: true, status: '正在准备' };
+    submission = { conversationId, requestId, attachmentIds, resume, sourceText, starting: true, status: '正在准备', startedAt: Date.now(), deliveryCount: 0, trace: { count: 0 } };
     runs.set(conversationId, submission);
     result = api.chat.send({ conversationId, text, attachmentIds, requestId, resume, media });
   } catch (error) { showError(error); }
