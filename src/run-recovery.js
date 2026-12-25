@@ -67,22 +67,29 @@ function recordSource(run, source) {
   }
 }
 
-function recordTool(run, { name, eventId, phase, progress, outcome, workspaceFile, evidence }) {
+function recordTool(run, { name, eventId, phase, progress, outcome, workspaceFile, evidence, at }) {
+  const occurredAt = Number.isSafeInteger(at) && at >= 0 ? at : Date.now();
   if (phase === 'start' || phase === 'skip') {
-    run.tools.push(phase === 'skip' ? { name, finished: true, outcome: 'skipped' } : { name, finished: false, ...(eventId && { eventId }) });
+    const tool = phase === 'skip'
+      ? { name, finished: true, outcome: 'skipped', finishedAt: occurredAt }
+      : { name, finished: false, startedAt: occurredAt, ...(eventId && { eventId }) };
+    run.tools.push(tool);
     if (run.tools.length > MAX_TOOLS) run.tools.shift();
-    return;
+    return tool;
   }
   const tool = run.tools.findLast(entry => !entry.finished && entry.name === name && (!eventId || entry.eventId === eventId));
-  if (!tool) return;
+  if (!tool) return null;
   if (phase === 'end') {
     tool.finished = true;
+    tool.finishedAt = occurredAt;
+    if (Number.isSafeInteger(tool.startedAt)) tool.durationMs = Math.max(0, occurredAt - tool.startedAt);
     if (outcome) tool.outcome = outcome;
     if (workspaceFile) tool.workspaceFile = workspaceFile;
     const proof = publicEvidence(evidence);
     if (proof) tool.evidence = proof;
   }
   if (phase === 'progress') tool.progress = progress;
+  return tool;
 }
 
 function recordOperation(run, operation) {

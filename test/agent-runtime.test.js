@@ -191,6 +191,16 @@ test('repeated resume keeps original request, reviewed operation, old and new st
   assert.deepEqual(chat.messages.at(-1).artifacts, run.artifacts);
 });
 
+test('tool execution journal persists actual start, finish and elapsed milliseconds', () => {
+  const run = beginCheckpoint(0);
+  const started = recordTool(run, { name:'read_file', eventId:'read-1', phase:'start', at:1000 });
+  assert.deepEqual({ startedAt:started.startedAt, finished:started.finished }, { startedAt:1000, finished:false });
+  const completed = recordTool(run, { name:'read_file', eventId:'read-1', phase:'end', outcome:'returned', at:1875 });
+  assert.deepEqual({ startedAt:completed.startedAt, finishedAt:completed.finishedAt, durationMs:completed.durationMs },
+    { startedAt:1000, finishedAt:1875, durationMs:875 });
+  assert.equal(run.tools[0], completed);
+});
+
 test('source evidence is bounded, relative-only, and never persists source contents', () => {
   const run = beginCheckpoint(0);
   const { digest } = require('../src/operation-journal');

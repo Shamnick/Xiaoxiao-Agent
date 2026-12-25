@@ -19,6 +19,19 @@ test('run evidence copies facts, not prompts, arguments, receipts, answers or pa
   assert(!JSON.stringify(t).includes('private'));
 });
 
+test('tool durations pair overlapping calls by host-generated event id', () => {
+  const t = T.createTrace();
+  const first = '11111111-1111-4111-8111-111111111111';
+  const second = '22222222-2222-4222-8222-222222222222';
+  T.tool(t,{phase:'start',name:'read_file',eventId:first,at:1000});
+  T.tool(t,{phase:'start',name:'read_file',eventId:second,at:1100});
+  T.tool(t,{phase:'end',name:'read_file',eventId:second,at:1650});
+  T.tool(t,{phase:'end',name:'read_file',eventId:first,at:2400});
+  const completed = t.events.filter(event => event.kind === 'toolEnd');
+  assert.deepEqual(completed.map(event => event.durationMs), [550,1400]);
+  assert.equal(JSON.stringify(t).includes('private/path'), false);
+});
+
 test('retention preserves start and final; app restart never invents a finish timestamp', () => {
   const t = T.createTrace();
   for (let i=0;i<130;i++) T.metric(t,{kind:'attempt'});

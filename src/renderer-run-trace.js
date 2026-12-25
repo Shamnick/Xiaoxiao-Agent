@@ -53,7 +53,8 @@ const renderRunTrace = (() => {
         if (event.kind === 'file') label = [artifacts?.[event.index]?.name || '交付文件', event.bytes + ' B', proofText(event.evidence) || (event.verified ? '写后字节核对一致' : '已保存，内容待核对')].join(' · ');
         if (['toolStart','toolEnd','toolSkip'].includes(event.kind)) label = (toolLabels[event.name] || event.name) + ' · ' + ({toolStart:'开始执行', toolEnd:toolOutcomes[event.outcome] || '已返回', toolSkip:'已跳过'}[event.kind]);
         const proof = ['toolStart','toolEnd','toolSkip'].includes(event.kind) ? proofText(event.evidence) : '';
-        item.append(stamp, document.createTextNode((label || '本机事件') + (proof ? ' · ' + proof : '') + (event.ms == null ? '' : ' · ' + event.ms + ' ms')));
+        const duration = Number.isSafeInteger(event.durationMs) ? RunOverview.formatDuration(event.durationMs) : '';
+        item.append(stamp, document.createTextNode((label || '本机事件') + (proof ? ' · ' + proof : '') + (duration ? ' · 执行 ' + duration : '') + (event.ms == null ? '' : ' · 首段正文 ' + event.ms + ' ms')));
         list.append(item);
       }
       panel.append(note, list);

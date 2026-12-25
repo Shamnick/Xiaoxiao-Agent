@@ -196,6 +196,7 @@ function renderRunOverview(run) {
       const active = currentRun();
       if (active?.conversationId === runClockConversationId) {
         $('runOverviewElapsed').textContent = RunOverview.formatElapsed(Number(active.startedAt) || Date.now());
+        $('runOverviewActivity').textContent = RunOverview.activity(active, toolLabels, runStatus(active));
       }
     };
     tick();
@@ -1165,14 +1166,17 @@ function renderActivity() {
       title.append(file);
     }
     const status = document.createElement('small');
+    const resumedUnknown = Boolean(run?.trace?.parent && !tool.finished &&
+      (!Number.isSafeInteger(tool.startedAt) || (Number.isSafeInteger(run.startedAt) && tool.startedAt < run.startedAt)));
     if (tool.progress) {
       const { finished, total, failed, timedOut = 0, canceled = 0 } = tool.progress;
-      status.textContent = `${finished}/${total} 项已结束${failed ? ` · ${failed} 项失败` : ''}${timedOut ? ` · ${timedOut} 项超时` : ''}${canceled ? ` · ${canceled} 项取消` : ''}${!tool.finished && !run ? ' · 已中断' : ''}`;
+      status.textContent = `${finished}/${total} 项已结束${failed ? ` · ${failed} 项失败` : ''}${timedOut ? ` · ${timedOut} 项超时` : ''}${canceled ? ` · ${canceled} 项取消` : ''}${resumedUnknown ? ' · 上次运行中断 · 结果未知' : !tool.finished && !run ? ' · 已中断' : ''}`;
     } else {
       const completed = tool.name === 'write_file' && tool.workspaceFile ? '已写入' : '已返回';
-      status.textContent = [toolOutcomes[tool.outcome] || (tool.finished ? completed : run ? '处理中' : '结果未确认'), evidenceSummary(tool.evidence)].filter(Boolean).join(' · ');
+      status.textContent = [toolOutcomes[tool.outcome] || (resumedUnknown ? '上次运行中断 · 结果未知' : tool.finished ? completed : run ? '处理中' : '结果未确认'),
+        Number.isSafeInteger(tool.durationMs) ? `执行 ${RunOverview.formatDuration(tool.durationMs)}` : '', evidenceSummary(tool.evidence)].filter(Boolean).join(' · ');
     }
-    item.dataset.status = tool.outcome || (tool.finished ? 'completed' : run ? 'in_progress' : 'pending');
+    item.dataset.status = tool.outcome || (resumedUnknown ? 'unknown' : tool.finished ? 'completed' : run ? 'in_progress' : 'pending');
     item.append(title, status);
     if (Array.isArray(tool.progress?.results)) {
       const details = document.createElement('details');

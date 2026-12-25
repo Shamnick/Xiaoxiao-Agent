@@ -12,17 +12,32 @@ const RunOverview = (() => {
     return hours ? `${hours}:${pair(minutes)}:${pair(remainder)}` : `${pair(minutes)}:${pair(remainder)}`;
   }
 
-  function activity(run, labels = {}, statusHeadline = '') {
+  function formatDuration(milliseconds) {
+    if (!Number.isFinite(milliseconds) || milliseconds < 0) return '';
+    if (milliseconds < 1000) return `${Math.round(milliseconds)} 毫秒`;
+    const seconds = milliseconds / 1000;
+    if (seconds < 10) return `${seconds.toFixed(1)} 秒`;
+    if (seconds < 60) return `${Math.round(seconds)} 秒`;
+    const whole = Math.floor(seconds);
+    return `${Math.floor(whole / 60)} 分 ${String(whole % 60).padStart(2, '0')} 秒`;
+  }
+
+  function activity(run, labels = {}, statusHeadline = '', now = Date.now()) {
     if (!run) return '';
     if (run.stopping) return '正在停止任务';
     if (run.interaction?.review) return '文件改动等待审阅';
     if (run.interaction?.kind === 'approval') return '等待你确认一项操作';
     if (run.interaction?.kind === 'question') return '等待你的回答';
 
-    const active = (Array.isArray(run.tools) ? run.tools : []).findLast(tool => !tool.finished);
+    const resumed = Boolean(run.trace?.parent);
+    const active = (Array.isArray(run.tools) ? run.tools : []).findLast(tool => !tool.finished &&
+      (Number.isSafeInteger(tool.startedAt)
+        ? !Number.isSafeInteger(run.startedAt) || tool.startedAt >= run.startedAt
+        : !resumed));
     if (active) {
       const name = labels[active.name] || active.name || '执行工具';
-      return [name, active.workspaceFile].filter(Boolean).join(' · ');
+      const elapsed = Number.isSafeInteger(active.startedAt) ? formatDuration(Math.max(0, now - active.startedAt)) : '';
+      return [name, active.workspaceFile, elapsed && `执行 ${elapsed}`].filter(Boolean).join(' · ');
     }
     if (run.status && run.status !== statusHeadline && !['正在准备', '正在运行'].includes(run.status)) return run.status;
     return run.text ? '正在生成回复' : '正在理解并执行任务';
@@ -36,7 +51,7 @@ const RunOverview = (() => {
     return `最新${update.immediate ? '改向' : '补充要求'} · ${state}`;
   }
 
-  return { formatElapsed, activity, steering };
+  return { formatElapsed, formatDuration, activity, steering };
 })();
 
 if (typeof module !== 'undefined') module.exports = RunOverview;

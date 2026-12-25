@@ -9,9 +9,9 @@ function createTrace(previous) {
   return { id: randomUUID(), ...(previous && { parent: previous.id }), status: 'running',
     count: 1, events: [{ kind: 'start', at: Date.now() }] };
 }
-function add(trace, kind, fields = {}) {
+function add(trace, kind, fields = {}, at = Date.now()) {
   if (!trace || trace.status !== 'running') return;
-  trace.events.push({ kind, at: Date.now(), ...fields });
+  trace.events.push({ kind, at, ...fields });
   trace.count++;
   if (trace.events.length > LIMIT) trace.events.splice(1, 1); // preserve the start and latest events
 }
@@ -19,13 +19,22 @@ function metric(trace, event, worker) {
   if (event.kind === 'attempt') add(trace, worker ? 'workerRequest' : 'request');
   if (event.kind === 'first-body') add(trace, worker ? 'workerBody' : 'body', { ms: Math.round(event.firstBodyMs) });
 }
-function tool(trace, { phase, name, outcome, evidence }) {
+function tool(trace, { phase, name, outcome, evidence, eventId, durationMs, at = Date.now() }) {
   if (!['start', 'end', 'skip'].includes(phase)) return;
+  const callId = typeof eventId === 'string' && /^[a-f\d-]{36}$/i.test(eventId) ? eventId : undefined;
+  const start = phase === 'end' && callId
+    ? trace?.events?.findLast(event => event.kind === 'toolStart' && event.callId === callId)
+    : null;
+  const elapsed = Number.isSafeInteger(durationMs) && durationMs >= 0
+    ? durationMs
+    : start ? Math.max(0, at - start.at) : undefined;
   add(trace, {start:'toolStart', end:'toolEnd', skip:'toolSkip'}[phase], {
     name: /^\w{1,64}$/.test(name) ? name : 'tool',
+    ...(phase === 'start' && callId && { callId }),
     ...(phase === 'end' && outcome && { outcome }),
+    ...(phase === 'end' && Number.isSafeInteger(elapsed) && { durationMs: elapsed }),
     ...(phase === 'end' && publicEvidence(evidence) && { evidence: publicEvidence(evidence) })
-  });
+  }, at);
 }
 function interaction(trace, kind, decision) {
   if (kind === 'approval') add(trace, decision === true ? 'allowed' : decision === false ? 'denied' : 'approval');

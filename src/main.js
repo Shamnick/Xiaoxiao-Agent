@@ -1344,8 +1344,8 @@ async function runConversation(sender, { conversationId, text, attachmentId, att
       }
       if (event.type === 'status') run.status = event.text;
       if (event.type === 'tool') {
-        recordTool(c.pendingRun, event);
-        Trace.tool(run.trace, event);
+        const recordedTool = recordTool(c.pendingRun, event);
+        Trace.tool(run.trace, { ...event, ...(Number.isSafeInteger(recordedTool?.durationMs) && { durationMs: recordedTool.durationMs }) });
         if (event.phase !== 'progress') publishTrace();
       }
       if (event.type === 'tool' || (event.type === 'text' && Date.now() - lastCheckpoint >= 1500)) {
