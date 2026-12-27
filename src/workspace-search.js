@@ -78,4 +78,4 @@ async function searchWorkspace(root, { query, kind = 'content', signal } = {}) {
   return { matches: matches.slice(0, maxResults).map(({ rank, ...match }) => match), scanned, limited: limited || matches.length > maxResults };
 }
 
-module.exports = { searchWorkspace };
+module.exports = { searchWorkspace, excluded };

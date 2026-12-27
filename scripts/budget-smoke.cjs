@@ -26,7 +26,7 @@ const {once} = require('node:events');
     await enter(page);
     const settings = page.locator('#settings:visible, #settingsCompact:visible').first();
     await settings.click();
-    await page.locator('#mcpTab').click();
+    await page.locator('#budgetTab').click();
     await page.locator('#budgetLimit').fill('1');
     await page.locator('#budgetBound').fill('0.65');
     await page.locator('#budgetEstimate').fill('0.25');
@@ -41,7 +41,7 @@ const {once} = require('node:events');
     await page.locator('#errorBanner').filter({hasText:'可用预算不足'}).waitFor();
     assert.equal(posts,1);
     await settings.click();
-    await page.locator('#mcpTab').click();
+    await page.locator('#budgetTab').click();
     await page.locator('#budgetUsage').filter({hasText:'已预留 ¥0.65 · 1 次预算内提交 · 参考估算 ¥0.25'}).waitFor();
     console.log('PASS: settings to chat, rejected second request before POST, separate estimate and reservation.');
   } finally {

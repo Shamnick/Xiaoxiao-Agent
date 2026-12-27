@@ -3,7 +3,7 @@ const { constants } = require('node:fs');
 const { randomUUID } = require('node:crypto');
 const path = require('node:path');
 
-const TEXT_FILTER = { name: 'UTF-8 文本', extensions: ['txt','md','csv','json','log','js','ts','py'] };
+const TEXT_FILTER = { name: 'UTF-8 文本', extensions: ['txt','md','csv','tsv','json','log','js','ts','py'] };
 const MAX_TEXT_BYTES = 65536;
 const MAX_SOURCES = 12;
 

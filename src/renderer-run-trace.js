@@ -42,6 +42,7 @@ const renderRunTrace = (() => {
       panel.replaceChildren();
       if (!details.open) return;
       const note = document.createElement('p');
+      note.className = 'run-identifier';
       note.textContent = '本机记录 · ' + trace.id + (trace.parent ? ' · 续自 ' + trace.parent : '');
       if (trace.count > trace.events.length) note.textContent += ' · 已省略 ' + (trace.count - trace.events.length) + ' 条较早事件';
       if (trace.status === 'interrupted') note.textContent += ' · 重启时发现中断，结束时间未知';
@@ -51,13 +52,22 @@ const renderRunTrace = (() => {
         stamp.textContent = time.format(event.at);
         let label = labels[event.kind];
         if (event.kind === 'file') label = [artifacts?.[event.index]?.name || '交付文件', event.bytes + ' B', proofText(event.evidence) || (event.verified ? '写后字节核对一致' : '已保存，内容待核对')].join(' · ');
-        if (['toolStart','toolEnd','toolSkip'].includes(event.kind)) label = (toolLabels[event.name] || event.name) + ' · ' + ({toolStart:'开始执行', toolEnd:toolOutcomes[event.outcome] || '已返回', toolSkip:'已跳过'}[event.kind]);
+        if (['toolStart','toolEnd','toolSkip'].includes(event.kind)) label = (toolLabels[event.name] || event.name) + ' · ' + ({toolStart:'开始执行', toolEnd:toolOutcomes[event.outcome] || AgentRules.resultLabel(event.stats) || '已返回', toolSkip:'已跳过'}[event.kind]);
         const proof = ['toolStart','toolEnd','toolSkip'].includes(event.kind) ? proofText(event.evidence) : '';
         const duration = Number.isSafeInteger(event.durationMs) ? RunOverview.formatDuration(event.durationMs) : '';
         item.append(stamp, document.createTextNode((label || '本机事件') + (proof ? ' · ' + proof : '') + (duration ? ' · 执行 ' + duration : '') + (event.ms == null ? '' : ' · 首段正文 ' + event.ms + ' ms')));
         list.append(item);
       }
-      panel.append(note, list);
+      if (trace.rules) {
+        const { profile, personal, project, session, offered } = trace.rules;
+        const summary = document.createElement('p');
+        summary.className = 'run-configuration';
+        const sources = [personal && '全局', project && '项目', session && '会话'].filter(Boolean);
+        summary.textContent = [AgentRules.names[profile], sources.length && sources.join('、') + '指令',
+          '本轮提供 ' + offered + ' 个工具'].filter(Boolean).join(' · ');
+        panel.append(summary);
+      }
+      panel.append(list, note);
     };
     details.ontoggle = paint;
     paint();

@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/Shamnick/Xiaoxiao-Agent/actions/workflows/ci.yml"><img alt="Tests" src="https://github.com/Shamnick/Xiaoxiao-Agent/actions/workflows/ci.yml/badge.svg"></a>
-  <img alt="Version 0.6.32" src="https://img.shields.io/badge/version-0.6.32-584985">
+  <img alt="Version 0.6.39" src="https://img.shields.io/badge/version-0.6.39-584985">
   <img alt="Electron" src="https://img.shields.io/badge/desktop-Electron-183449">
   <img alt="macOS Apple Silicon" src="https://img.shields.io/badge/source%20tested-macOS%20Apple%20Silicon-6a8b7c">
 </p>
@@ -30,7 +30,9 @@ Xiaoxiao Agent 是一个独立开发的多模型桌面工作空间。打开本�
 
 应用使用独立名称、图标、应用标识、模型配置和本机数据目录。
 
-![对话、创作中心、设置和局部改稿的浅深色界面](docs/images/silk-workspaces.jpg)
+**一个项目，一套工作方式。** 新建项目时选「办公协作」来查资料、按列核算报价，或选「代码开发」审阅 Git 改动。每个项目可用不同的默认模型、指令和工具权限。按 `⌘,` 打开设置，选「工作规则」，在右上角切换项目；按 `⌘F` 搜索设置项。
+
+![给供应商对账项目选择办公协作、默认模型和项目指令](docs/images/rules.png)
 
 > 界面截图使用演示数据。[0.6.36 试用包在独立 Apple Silicon 测试机上的验收](https://github.com/Shamnick/Xiaoxiao-Agent/actions/runs/48491669439)已通过：从「应用程序」启动、从 0.6.35 升级、中断回滚及资料读取。正式分发仍待 Developer ID 签名、公证和正式包接收验收。任务工具需要模型支持工具调用，视觉实验室需要支持图像输入的模型。
 
@@ -46,6 +48,10 @@ Xiaoxiao Agent 是一个独立开发的多模型桌面工作空间。打开本�
 ![输入框旁的模型切换器](docs/images/model-switcher.png)
 
 ![通用偏好设置](docs/images/preferences.png)
+
+![代码开发项目的只读计划与单独指令](docs/images/rules-dark.png)
+
+![早期版本的对话、创作中心、设置和局部改稿](docs/images/silk-workspaces.jpg)
 
 ![任务对话、进度和交付物入口](docs/images/task.png)
 
@@ -101,13 +107,13 @@ Electron 首次安装需要下载运行时。下载受限或 npm 禁用了安装
 
 ### 第一次使用
 
-1. 点击首页丝结展开输入框，再点「连接模型」。也可以用左上角的分栏按钮展开导航，从「设置」添加服务。
+1. 点击首页丝结展开输入框，再点「连接模型」。也可以用左上角的分栏按钮展开导航，从「设置 → 模型连接」添加服务。
 2. 填写你实际可用的模型 ID、Base URL 和 API Key。
-3. 保存配置，可使用「测试连接」检查服务。
+3. 点「测试文本对话」检查服务并保存配置。测试可能产生模型费用，不能证明图像、视频或工具调用可用。
 4. 回到工作区，选择模型并发送消息。
 5. 点击「打开文件夹」选择项目。按 `⌘P` 搜索文件，打开文件后可点右侧的「并排显示 Agent」。先用「计划」检查范围，再用「任务」执行。
 
-API 用量由你配置的提供商计费；无需 API Key 的本地服务可以留空。
+API 用量由你配置的提供商计费；无需 API Key 的本地服务可以留空。可在「设置 → 用量与预算」配置本机限额。
 
 ## 模型接入
 
@@ -132,7 +138,7 @@ Base URL 填服务根地址，不附加 messages 或 chat/completions。不同�
 
 ## Agent 与工具
 
-Agent 会根据任务调用工具，将结果传回模型，再继续下一步。默认最多 12 轮，可在设置中调整为 1–30 轮，也可随时停止。
+Agent 会根据任务调用工具，将结果传回模型，再继续下一步。默认最多 12 轮，可在「设置 → 工具权限 → 全局默认」中调整为 1–30 轮，也可随时停止。
 
 在侧栏的「正在进行」返回任一任务。使用「补充」把要求加入下一次模型请求。提问、文件改动、命令和连接器审批会出现在当前任务输入区。任务详情集中显示清单、运行活动、交付物和写入记录。
 
@@ -141,6 +147,9 @@ Agent 会根据任务调用工具，将结果传回模型，再继续下一步�
 | list_files | 浏览所选目录 |
 | read_file | 读取目录内文本 |
 | search_workspace | 搜索工作区文件及内容 |
+| search_references | 办公协作：在项目资料和本轮文本附件中查找关键词，返回文件名、行号和摘录 |
+| sum_reference_column | 办公协作：按列名精确加总 CSV / TSV，可分组；有跳过行时只报部分结果 |
+| inspect_changes | 代码开发：只读检查所选工作区的 Git 状态及单个文件的暂存或未暂存差异 |
 | edit_file | 对既有文本做精确替换，每次写入前审阅差异 |
 | write_file | 审阅原文、拟写版本和逐行差异，确认后写入文本 |
 | run_command | 运行命令，先展示命令并确认 |
@@ -151,7 +160,7 @@ Agent 会根据任务调用工具，将结果传回模型，再继续下一步�
 
 ### 用 MCP 扩展
 
-进入「设置 → MCP 与运行」，填写服务数组。示例为默认关闭的浏览器 MCP：
+进入「设置 → MCP 服务 → 添加服务」，或展开「高级配置 · JSON」填写服务数组。示例为默认关闭的浏览器 MCP：
 
 ~~~json
 [

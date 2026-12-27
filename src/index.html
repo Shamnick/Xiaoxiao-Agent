@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="conversation-metrics.css">
   <link rel="stylesheet" href="session-navigator.css">
   <link rel="stylesheet" href="proof-studio.css">
+  <link rel="stylesheet" href="settings.css">
 </head>
 <body class="presence-home">
   <button id="toggleSidebar" class="icon-button sidebar-toggle" aria-label="显示侧边栏" aria-expanded="false" aria-controls="sidebar" title="显示侧边栏"><span class="ui-icon i-side" aria-hidden="true"></span></button>
@@ -215,6 +216,7 @@
                 <button id="taskMode" type="button" aria-pressed="true"><span class="ui-icon i-task" aria-hidden="true"></span> 任务</button>
                 <input id="agent" type="checkbox" checked hidden aria-label="Agent 模式">
               </div>
+              <button type="button" id="openRules" aria-haspopup="dialog" class="quiet"><span class="ui-icon i-book" aria-hidden="true"></span><span id="ruleBadge">工作规则</span></button>
               <button type="button" id="workspace" class="quiet workspace" title="选择此对话的工作目录"><span class="ui-icon i-folder" aria-hidden="true"></span> <span id="workspaceLabel">工作目录</span></button>
             </div>
             <div id="attachmentLabel" class="reference-list" aria-label="已选择的引用" role="group" hidden></div>
@@ -529,28 +531,38 @@
   <dialog id="projectDialog" class="small-dialog project-dialog" aria-labelledby="projectTitle">
     <div class="dialog-header"><h2 id="projectTitle">新建项目</h2><button id="closeProject" class="icon-button" aria-label="关闭项目设置"><span class="ui-icon i-close" aria-hidden="true"></span></button></div>
     <form id="projectForm">
-      <label for="projectName">项目名称</label>
-      <input id="projectName" maxlength="80" required>
-      <label for="projectInstructions">共享说明</label>
-      <textarea id="projectInstructions" rows="6" maxlength="12000" placeholder="例如：所有报告使用中文，并列出引用的来源。"></textarea>
-      <p class="muted">共享说明会随项目内的请求发给所选模型。</p>
-      <div id="projectDirectory" hidden>
-        <span id="projectPath"></span>
-        <div><button type="button" id="chooseProjectWorkspace" class="quiet">选择工作目录</button><button type="button" id="clearProjectWorkspace" class="quiet">移除目录</button></div>
+      <div class="project-details">
+        <label for="projectName">项目名称</label>
+        <input id="projectName" placeholder="例如：产品发布" maxlength="80" required>
+        <div class="project-setup">
+          <label>工作方式<select id="projectProfile"></select></label>
+          <label>新会话默认模型<select id="projectDefaultModel"></select></label>
+        </div>
+        <label for="projectInstructions">项目指令</label>
+        <textarea id="projectInstructions" rows="4" maxlength="12000" placeholder="例如：所有报告使用中文，并列出引用的来源。"></textarea>
+        <p class="muted">与工作规则同步，随项目内的请求发给所选模型。</p>
+        <div id="projectDirectory" hidden>
+          <h3>工作目录</h3>
+          <span id="projectPath"></span>
+          <div><button type="button" id="chooseProjectWorkspace" class="quiet">选择目录</button><button type="button" id="clearProjectWorkspace" class="quiet">移除目录</button></div>
+        </div>
+        <section id="projectSources" hidden aria-labelledby="projectSourcesTitle">
+          <div class="project-sources-heading"><h3 id="projectSourcesTitle">项目资料</h3><button id="addProjectSource" type="button" class="quiet">添加资料</button></div>
+          <p class="muted">支持 UTF-8 文本、CSV 和 TSV。模型可按需读取本机副本。</p>
+          <p id="projectSourceEmpty" class="muted">还没有添加资料</p>
+          <ul id="projectSourceList"></ul>
+        </section>
+        <details id="projectPolicy" hidden><summary>项目策略与审计</summary>
+          <p id="projectPolicyInfo" class="muted"></p>
+          <button type="button" class="quiet" id="exportProjectAudit" hidden>导出策略日志</button>
+          <button type="button" class="quiet danger" id="clearProjectAudit" hidden>清除策略日志</button>
+        </details>
       </div>
-      <section id="projectSources" hidden aria-labelledby="projectSourcesTitle">
-        <div class="project-sources-heading"><h3 id="projectSourcesTitle">项目资料</h3><button id="addProjectSource" type="button" class="quiet">添加文本</button></div>
-        <p class="muted">资料副本保存在本机。模型调用读取工具时，正文会发给所选模型服务。</p>
-        <p id="projectSourceEmpty" class="muted">还没有添加资料</p>
-        <ul id="projectSourceList"></ul>
-      </section>
-      <details id="projectPolicy" hidden><summary>项目策略与审计</summary>
-        <p id="projectPolicyInfo" class="muted"></p>
-        <button type="button" class="quiet" id="exportProjectAudit" hidden>导出策略日志</button>
-        <button type="button" class="quiet danger" id="clearProjectAudit" hidden>清除策略日志</button>
-      </details>
-      <p id="projectStatus" role="status" class="muted"></p>
-      <div class="dialog-actions"><button class="primary" type="submit">保存项目</button></div>
+      <div class="dialog-actions">
+        <button id="configureProject" type="button" class="quiet" hidden><span class="ui-icon i-book" aria-hidden="true"></span> 工作规则与权限</button>
+        <p id="projectStatus" role="status" class="muted"></p>
+        <button class="primary" type="submit">保存项目</button>
+      </div>
     </form>
   </dialog>
   <dialog id="moveDialog" class="small-dialog" aria-labelledby="moveTitle">
@@ -573,50 +585,88 @@
     <footer class="navigator-footer"><span id="historyStatus" role="status"></span><span aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择　<kbd>↵</kbd> 打开　<kbd>esc</kbd> 关闭</span></footer>
   </dialog>
   <dialog id="settingsDialog" aria-labelledby="settingsTitle">
-    <div class="dialog-header">
+    <aside class="settings-rail">
       <h2 id="settingsTitle">设置</h2>
-      <button id="closeSettings" class="icon-button" aria-label="关闭设置"><span class="ui-icon i-close" aria-hidden="true"></span></button>
-    </div>
-    <div class="tabs" role="tablist" aria-label="设置分类">
-      <button id="generalTab" role="tab" aria-selected="false" aria-controls="generalPanel" tabindex="-1"><span class="ui-icon i-sliders" aria-hidden="true"></span> 通用</button>
-      <button id="providerTab" role="tab" aria-selected="true" aria-controls="providerPanel"><span class="ui-icon i-chat" aria-hidden="true"></span> 模型配置</button>
-      <button id="mcpTab" role="tab" aria-selected="false" aria-controls="mcpPanel" tabindex="-1"><span class="ui-icon i-task" aria-hidden="true"></span> MCP 与运行</button>
-    </div>
-    <div id="settingsBody" class="settings-body">
-      <section id="generalPanel" role="tabpanel" aria-labelledby="generalTab" hidden>
-        <h3>外观与阅读</h3>
-        <div class="preference-group">
+      <label class="settings-search"><span class="ui-icon i-search" aria-hidden="true"></span><input id="settingsQuery" type="search" placeholder="搜索设置" aria-label="搜索设置" autocomplete="off"><kbd id="findSettingsKey">⌘F</kbd></label>
+      <div id="settingsNav" role="tablist" aria-label="设置分类" aria-orientation="vertical">
+          <span class="settings-group">偏好</span>
+          <button id="generalTab" role="tab" aria-selected="false" aria-controls="generalPanel" tabindex="-1"><span class="ui-icon i-sliders" aria-hidden="true"></span>通用</button>
+          <button id="shortcutsTab" role="tab" aria-selected="false" aria-controls="shortcutsPanel" tabindex="-1"><span class="ui-icon i-keyboard" aria-hidden="true"></span>快捷键</button>
+          <span class="settings-group">智能体</span>
+          <button id="rulesTab" role="tab" aria-selected="false" aria-controls="rulesPanel" tabindex="-1"><span class="ui-icon i-book" aria-hidden="true"></span>工作规则</button>
+          <button id="accessTab" role="tab" aria-selected="false" aria-controls="accessPanel" tabindex="-1"><span class="ui-icon i-shield" aria-hidden="true"></span>工具权限</button>
+          <button id="providerTab" role="tab" aria-selected="false" aria-controls="providerPanel" tabindex="-1"><span class="ui-icon i-blocks" aria-hidden="true"></span>模型连接</button>
+          <button id="mcpTab" role="tab" aria-selected="false" aria-controls="mcpPanel" tabindex="-1"><span class="ui-icon i-plug" aria-hidden="true"></span>MCP 服务</button>
+          <span class="settings-group">管理</span>
+          <button id="budgetTab" role="tab" aria-selected="false" aria-controls="budgetPanel" tabindex="-1"><span class="ui-icon i-wallet" aria-hidden="true"></span>用量与预算</button>
+          <button id="aboutTab" role="tab" aria-selected="false" aria-controls="aboutPanel" tabindex="-1"><span class="ui-icon i-info" aria-hidden="true"></span>关于与诊断</button>
+      </div>
+      <div id="settingsResults" aria-label="匹配的设置" hidden></div>
+      <div class="settings-brand"><img src="silk-knot.png" alt="" width="32" height="24"><span>Xiaoxiao Agent<small id="settingsVersion"></small></span></div>
+    </aside>
+    <div class="settings-main">
+      <header class="settings-heading">
+        <h2 id="settingsPage"></h2>
+        <label id="scopePicker" hidden><span class="ui-icon i-folder" aria-hidden="true"></span><select id="ruleScope" aria-label="规则生效范围"></select></label>
+        <button id="closeSettings" class="icon-button" aria-label="关闭设置" title="关闭设置 (Esc)"><span class="ui-icon i-close" aria-hidden="true"></span></button>
+      </header>
+      <div id="settingsBody">
+        <section id="generalPanel" role="tabpanel" aria-labelledby="generalTab" hidden>
+          <h3>窗口外观</h3>
           <fieldset id="appearance" class="appearance-choices">
             <legend class="sr-only">窗口外观</legend>
-            <label><input type="radio" name="appearance" value="system"><span class="theme-swatch auto" aria-hidden="true"></span><span>跟随系统</span></label>
-            <label><input type="radio" name="appearance" value="light"><span class="theme-swatch light" aria-hidden="true"></span><span>浅色</span></label>
-            <label><input type="radio" name="appearance" value="dark"><span class="theme-swatch dark" aria-hidden="true"></span><span>深色</span></label>
+            <label><input type="radio" name="appearance" value="system"><span class="theme-preview auto" aria-hidden="true"><span></span></span><span>跟随系统</span></label>
+            <label><input type="radio" name="appearance" value="light"><span class="theme-preview light" aria-hidden="true"><span></span></span><span>浅色</span></label>
+            <label><input type="radio" name="appearance" value="dark"><span class="theme-preview dark" aria-hidden="true"><span></span></span><span>深色</span></label>
           </fieldset>
-          <label>对话背景<select id="conversationScene"><option value="silk">丝结光纹</option><option value="workspace">纯净背景</option></select></label>
-          <label>回复字体<select id="readingFont"><option value="serif">书籍衬线</option><option value="system">系统无衬线</option></select></label>
-          <label>回复字号<select id="textSize"><option value="small">小</option><option value="standard">标准</option><option value="large">大</option></select></label>
-        </div>
-        <h3>新会话与输入</h3>
-        <div class="preference-group">
-          <label>新会话默认模型<select id="defaultModel"></select></label>
-          <label id="voiceInterruptionSetting">朗读时插话<select id="voiceInterruption"><option value="manual">点听写按钮打断</option><option value="microphone">开口打断 · 使用麦克风</option></select></label>
-          <label>发送消息<select id="sendKey"><option value="enter">Enter 发送</option><option value="modifier">⌘ / Ctrl + Enter 发送</option></select></label>
-        </div>
-        <details id="localDiagnostics"><summary>本机诊断信息</summary>
-          <pre id="diagnosticsPreview" aria-label="诊断文件预览"></pre>
-          <button type="button" id="saveDiagnostics" class="quiet" disabled>保存诊断文件…</button>
-        </details>
-      </section>
-      <section id="providerPanel" role="tabpanel" aria-labelledby="providerTab">
-        <div class="provider-layout">
-          <aside class="provider-sidebar">
-            <div class="section-label">已保存的连接</div>
-            <div id="providerList"></div>
-            <p id="connectionModels" class="muted" hidden></p>
-            <button id="addProvider" class="quiet add-provider"><span class="ui-icon i-plus" aria-hidden="true"></span> 新增模型配置</button>
-          </aside>
+          <label class="option-row"><span>对话背景</span><select id="conversationScene"><option value="silk">丝结光纹</option><option value="workspace">纯净背景</option></select></label>
+          <label class="option-row"><span>回复字体</span><select id="readingFont"><option value="serif">书籍衬线</option><option value="system">系统无衬线</option></select></label>
+          <label class="option-row"><span>文字大小</span><select id="textSize"><option value="small">小</option><option value="standard">标准</option><option value="large">大</option></select></label>
+          <h3>对话与输入</h3>
+          <label class="option-row"><span>默认模型<small>用于新会话，保留现有会话的模型</small></span><select id="defaultModel"></select></label>
+          <label class="option-row"><span>发送消息</span><select id="sendKey"><option value="enter">Enter 发送</option><option value="modifier">⌘ / Ctrl + Enter 发送</option></select></label>
+          <label id="voiceInterruptionSetting" class="option-row"><span>朗读时插话<small>开口打断时，麦克风只在朗读期间监听</small></span><select id="voiceInterruption"><option value="manual">按听写键打断</option><option value="microphone">开口打断 · 麦克风</option></select></label>
+        </section>
+        <section id="shortcutsPanel" role="tabpanel" aria-labelledby="shortcutsTab" hidden></section>
+        <section id="rulesPanel" role="tabpanel" aria-labelledby="rulesTab" hidden>
+          <form id="rulesForm">
+            <fieldset id="rulesFields">
+              <h3>工作方式</h3>
+              <div class="rule-profiles" id="ruleProfiles" role="group" aria-label="工作方式"></div>
+              <p class="settings-note" id="profileHint"></p>
+              <div class="rule-defaults">
+                <label class="option-row"><span>新会话模式</span><select id="ruleMode"></select></label>
+                <label class="option-row" id="projectModelRow"><span>默认模型</span><select id="projectModel"></select></label>
+              </div>
+              <label class="option-row" id="ruleInheritRow"><span>沿用全局指令<small>内容冲突时优先采用项目指令</small></span><input id="ruleInherit" type="checkbox" role="switch"></label>
+              <div class="rule-title"><label id="ruleLabel" for="ruleInstructions">自定义指令</label><span id="ruleCount"></span></div>
+              <textarea id="ruleInstructions" rows="5" maxlength="12000" aria-describedby="ruleUsage"></textarea>
+              <p class="settings-note" id="ruleUsage"></p>
+              <details id="rulesPreview"><summary>预览合并后的指令</summary><div id="effectiveRules"></div></details>
+              <button type="button" id="goToAccess" class="option-row"><span>工具权限<small id="accessSummary"></small></span><span class="ui-icon i-chevron" aria-hidden="true"></span></button>
+            </fieldset>
+          </form>
+        </section>
+        <section id="accessPanel" role="tabpanel" aria-labelledby="accessTab" hidden>
+          <fieldset id="accessFields">
+            <p id="scopeNotice" class="settings-note"></p>
+            <label class="option-row"><span>读取目录约定<small>任务开始时读取根目录的 AGENTS.md 和 CLAUDE.md</small></span><input type="checkbox" role="switch" id="cap-guidance" data-capability="guidance"></label>
+            <label class="option-row"><span>读取公开网页<small>允许内置网页工具读取公开的 HTTPS 文本</small></span><input type="checkbox" role="switch" id="cap-web" data-capability="web"></label>
+            <label class="option-row"><span>并行分析<small>将独立问题分给同一模型，可能产生额外费用</small></span><input type="checkbox" role="switch" id="cap-parallel" data-capability="parallel"></label>
+            <label class="option-row"><span>修改工作区文件<small>允许提出写入和编辑请求，逐次审阅差异</small></span><input type="checkbox" role="switch" id="cap-write" data-capability="write"></label>
+            <label class="option-row"><span>运行终端命令<small>每次确认后以本机用户权限执行，可访问文件和网络</small></span><input type="checkbox" role="switch" id="cap-command" data-capability="command"></label>
+            <label class="option-row"><span>连接 MCP 服务<small>请求连接和调用外部工具时，分别向你确认</small></span><input type="checkbox" role="switch" id="cap-mcp" data-capability="mcp"></label>
+            <label id="stepRow" class="option-row"><span>每次任务的基础步数<small>1 至 30 步，插话最多追加 8 步。重试和子任务另计。</small></span><input id="maxSteps" type="number" min="1" max="30" step="1" value="12" required></label>
+            <p class="settings-note">开关只限制对应的内置工具，不是系统沙箱。另存文件仍须选择位置。已启动的任务沿用原设置。</p>
+          </fieldset>
+        </section>
+        <section id="providerPanel" role="tabpanel" aria-labelledby="providerTab" hidden>
+          <div class="connections">
+            <div id="providerList" role="group" aria-label="已保存的连接"></div>
+            <button id="addProvider" type="button" class="settings-outline"><span class="ui-icon i-plus" aria-hidden="true"></span>添加连接</button>
+          </div>
           <form id="providerForm">
-            <h3 id="providerFormTitle">新增模型配置</h3>
+            <h3 id="providerFormTitle">新增连接</h3>
             <fieldset id="providerFields">
               <div class="form-grid">
                 <label>服务预设
@@ -630,21 +680,21 @@
                     <option value="ollama">Ollama 本地</option>
                   </select>
                 </label>
-                <label>配置名称<input name="name" placeholder="例如：日常助手" required maxlength="100"></label>
-                <label>服务类型
+                <label>连接名称<input id="connectionName" name="name" placeholder="例如：日常助手" required maxlength="100"></label>
+                <label>接口协议
                   <select name="kind">
                     <option value="openai-compatible">OpenAI Compatible</option>
                     <option value="anthropic">Anthropic</option>
                     <option value="ollama">Ollama</option>
                   </select>
                 </label>
-                <label>连接主模型 ID<input name="model" list="availableModels" placeholder="填写服务商提供的 ID" aria-describedby="connectionModels" required><datalist id="availableModels"></datalist></label>
+                <label>默认模型 ID<input id="connectionModel" name="model" maxlength="200" list="availableModels" placeholder="填写服务商提供的 ID" aria-describedby="connectionModels" required><datalist id="availableModels"></datalist></label>
               </div>
-              <label>Base URL<input name="baseUrl" placeholder="API 基础地址，例如 https://服务域名/v1" type="url"></label>
-              <label>API Key<input name="apiKey" type="password" autocomplete="new-password" placeholder="留空保留已保存的 Key" aria-describedby="keyStatus"></label>
+              <label>接口地址 · Base URL<input id="connectionUrl" name="baseUrl" placeholder="API 基础地址，例如 https://服务域名/v1" type="url"></label>
+              <label>API Key<input id="providerKey" name="apiKey" type="password" autocomplete="new-password" placeholder="输入服务商提供的密钥" aria-describedby="keyStatus"></label>
               <div class="checkbox-row">
-                <label><input name="stream" type="checkbox" checked> 启用流式输出</label>
-                <label><input name="clearKey" type="checkbox"> 清除已保存的 Key</label>
+                <label><input id="connectionStream" name="stream" type="checkbox" checked> 启用流式输出</label>
+                <label id="clearKeyRow"><input name="clearKey" type="checkbox"> 清除已保存的 Key</label>
               </div>
               <p id="keyStatus" class="muted"></p>
               <div class="provider-tools">
@@ -654,47 +704,80 @@
               </div>
             </fieldset>
           </form>
-        </div>
-      </section>
-      <section id="mcpPanel" role="tabpanel" aria-labelledby="mcpTab" hidden>
-        <form id="mcpForm">
-          <h3>MCP 服务器与 Agent 步数</h3>
-          <p class="muted">输入 MCP 服务器数组（JSON）。工具调用的确认由桌面应用处理。</p>
-          <details class="mcp-help">
-            <summary>查看配置格式</summary>
-            <p>每项需要 name、transport；只有 enabled: true 才会启用。stdio 使用 command、args、env，http 使用 url、headers。</p>
-            <pre>[
+          <p id="connectionModels" class="settings-note" hidden></p>
+        </section>
+        <section id="mcpPanel" role="tabpanel" aria-labelledby="mcpTab" hidden>
+          <form id="mcpForm">
+            <fieldset id="mcpFields" disabled>
+              <div class="mcp-toolbar"><h3>外部工具</h3><button type="button" id="addServer" class="settings-outline"><span class="ui-icon i-plus" aria-hidden="true"></span>添加服务</button></div>
+              <div id="serverList"></div>
+              <p class="settings-note">已启用的服务会在下次任务中请求连接，每次调用都需要你确认。</p>
+              <details id="advancedMcp">
+                <summary>高级配置 · JSON</summary>
+                <p class="settings-note">展开后可以查看和修改完整配置，包括密钥。请勿分享截图。</p>
+                <label class="sr-only" for="mcpServers">MCP 服务器配置</label>
+                <textarea id="mcpServers" class="code-input" rows="9" spellcheck="false" placeholder="[]"></textarea>
+                <details class="mcp-help">
+                  <summary>查看配置格式</summary>
+                  <p>每项需要 name、transport；只有 enabled: true 才会启用。stdio 使用 command、args、env，http 使用 url、headers。</p>
+                  <pre>[
   {"name":"Browser","transport":"stdio","command":"npx","args":["-y","@playwright/mcp@latest"],"env":{},"enabled":false},
   {"name":"Remote tools","transport":"http","url":"https://example.com/mcp","headers":{},"enabled":false}
 ]</pre>
+                </details>
+              </details>
+            </fieldset>
+          </form>
+        </section>
+        <section id="budgetPanel" role="tabpanel" aria-labelledby="budgetTab" hidden>
+          <form id="budgetForm">
+            <h3>每日预算</h3>
+            <p class="muted">单位为人民币元。开启后，每次模型提交按填写的费用上界预留，含重试。服务商实际收款以账单为准。</p>
+            <fieldset id="budgetFields" class="form-grid">
+              <label>本机每日额度<input id="budgetLimit" placeholder="留空关闭" type="number" min="0" max="1000000" step="0.01"></label>
+              <label>模型<select id="budgetModel"></select></label>
+              <label>操作<select id="budgetOperation"><option value="text">对话与分析</option><option value="image">生图与改图</option><option value="video">视频</option><option value="audio">语音</option></select></label>
+              <label>参考单价（估算用）<input id="budgetEstimate" type="number" placeholder="可选" min="0" max="1000000" step="0.01"></label>
+              <label>已核实的单次费用上界<input id="budgetBound" placeholder="未知时留空" type="number" min="0" max="1000000" step="0.01"></label>
+            </fieldset>
+            <p class="muted">上界需覆盖该模型和操作的全部参数。未取得账单的请求保留当日预留额。</p>
+            <p id="budgetUsage" role="status"></p>
+          </form>
+        </section>
+        <section id="aboutPanel" role="tabpanel" aria-labelledby="aboutTab" hidden>
+          <div class="about-product"><img src="silk-knot.png" width="72" height="54" alt=""><div><h3>Xiaoxiao Agent</h3><p id="aboutVersion" class="settings-note"></p></div></div>
+          <h3>本机数据</h3>
+          <p class="settings-note">会话、工作规则和项目资料保存在本机。发起请求时，相关指令和工具读取的内容会发送到所选模型。</p>
+          <p class="settings-note">诊断文件仅包含本机版本和运行环境，不包含对话、项目路径或密钥。</p>
+          <details id="localDiagnostics"><summary>本机诊断信息</summary>
+            <pre id="diagnosticsPreview" aria-label="诊断文件预览"></pre>
+            <button type="button" id="saveDiagnostics" class="quiet" disabled>保存诊断文件…</button>
           </details>
-          <fieldset id="mcpFields">
-            <label for="mcpServers">MCP 服务器配置</label>
-            <textarea id="mcpServers" class="code-input" rows="10" spellcheck="false" placeholder="[]"></textarea>
-            <label class="steps-label" for="maxSteps">Agent 最大执行步数<input id="maxSteps" type="number" min="1" max="30" step="1" value="12" required></label>
-          </fieldset>
-        </form>
-        <form id="budgetForm">
-          <h3>每日模型预算</h3>
-          <p class="muted">单位为人民币元。开启后，每次模型提交按填写的费用上界预留，含重试。服务商实际收款以账单为准。</p>
-          <fieldset id="budgetFields" class="form-grid">
-            <label>本机每日额度<input id="budgetLimit" placeholder="留空关闭" type="number" min="0" max="1000000" step="0.01"></label>
-            <label>模型<select id="budgetModel"></select></label>
-            <label>操作<select id="budgetOperation"><option value="text">对话与分析</option><option value="image">生图与改图</option><option value="video">视频</option><option value="audio">语音</option></select></label>
-            <label>参考单价（估算用）<input id="budgetEstimate" type="number" placeholder="可选" min="0" max="1000000" step="0.01"></label>
-            <label>已核实的单次费用上界<input id="budgetBound" placeholder="未知时留空" type="number" min="0" max="1000000" step="0.01"></label>
-          </fieldset>
-          <p class="muted">上界需覆盖该模型和操作的全部参数。未取得账单的请求保留当日预留额。</p>
-          <p id="budgetUsage" role="status"></p>
-          <button type="submit" class="quiet">保存预算</button>
-        </form>
-      </section>
+        </section>
+      </div>
+      <footer class="settings-footer">
+        <p id="settingsStatus" class="settings-status" role="status" aria-live="polite"></p>
+        <button id="rulesSubmit" class="primary" type="submit" form="rulesForm" hidden>保存规则</button>
+        <button id="providerSubmit" class="primary" type="submit" form="providerForm" hidden>保存配置</button>
+        <button id="mcpSubmit" class="primary" type="submit" form="mcpForm" hidden>保存服务</button>
+        <button id="budgetSubmit" class="primary" type="submit" form="budgetForm" hidden>保存预算</button>
+      </footer>
     </div>
-    <div class="settings-footer">
-      <p id="settingsStatus" class="settings-status" role="status" aria-live="polite"></p>
-      <button id="providerSubmit" class="primary" type="submit" form="providerForm">保存配置</button>
-      <button id="mcpSubmit" class="primary" type="submit" form="mcpForm" hidden>保存运行设置</button>
-    </div>
+  </dialog>
+  <dialog class="small-dialog" id="settingsConfirm" aria-labelledby="settingsConfirmTitle">
+    <h2 id="settingsConfirmTitle"></h2><p id="settingsConfirmText"></p>
+    <div class="dialog-actions"><button id="settingsKeep" class="quiet" autofocus>取消</button><button id="settingsDiscard" class="destructive">放弃更改</button></div>
+  </dialog>
+  <dialog class="small-dialog" id="serverDialog" aria-labelledby="serverTitle">
+    <form id="serverForm">
+      <h2 id="serverTitle">添加 MCP 服务</h2>
+      <label>服务名称<input id="serverName" required maxlength="100" placeholder="例如：团队知识库"></label>
+      <label>连接方式<select id="serverType"><option value="http">远程服务 · HTTP</option><option value="stdio">本机进程 · stdio</option></select></label>
+      <label id="serverHttp">服务地址<input id="serverUrl" type="url" placeholder="https://example.com/mcp"></label>
+      <div id="serverLocal" hidden><label>启动命令<input id="serverCommand" maxlength="1000"></label><label>参数（每行一个）<textarea id="serverArgs" rows="3" spellcheck="false"></textarea></label></div>
+      <p id="serverStatus" role="status" class="settings-note"></p>
+      <div class="dialog-actions"><button type="button" id="cancelServer" class="quiet">取消</button><button type="submit" class="primary">加入列表</button></div>
+    </form>
   </dialog>
   <div id="sessionMenu" popover="auto" role="menu" aria-labelledby="sessionMenuName">
     <div id="sessionMenuName"></div>
@@ -944,6 +1027,10 @@
   <script src="run-overview.js"></script>
   <script src="chat-drafts.js"></script>
   <script src="delivery-evidence.js"></script>
+  <script src="agent-rules.js"></script>
+  <script src="renderer-rules.js"></script>
+  <script src="renderer-servers.js"></script>
+  <script src="renderer-settings.js"></script>
   <script src="renderer.js"></script>
   <script src="renderer-media.js"></script>
   <script src="renderer-creation-metrics.js"></script>

@@ -19,7 +19,7 @@ function metric(trace, event, worker) {
   if (event.kind === 'attempt') add(trace, worker ? 'workerRequest' : 'request');
   if (event.kind === 'first-body') add(trace, worker ? 'workerBody' : 'body', { ms: Math.round(event.firstBodyMs) });
 }
-function tool(trace, { phase, name, outcome, evidence, eventId, durationMs, at = Date.now() }) {
+function tool(trace, { phase, name, outcome, evidence, stats, eventId, durationMs, at = Date.now() }) {
   if (!['start', 'end', 'skip'].includes(phase)) return;
   const callId = typeof eventId === 'string' && /^[a-f\d-]{36}$/i.test(eventId) ? eventId : undefined;
   const start = phase === 'end' && callId
@@ -33,6 +33,9 @@ function tool(trace, { phase, name, outcome, evidence, eventId, durationMs, at =
     ...(phase === 'start' && callId && { callId }),
     ...(phase === 'end' && outcome && { outcome }),
     ...(phase === 'end' && Number.isSafeInteger(elapsed) && { durationMs: elapsed }),
+    ...(phase === 'end' && stats && { stats:Object.fromEntries(
+      ['hits','counted','skipped','files','patchSize','limited','unavailable']
+        .filter(key => Number.isSafeInteger(stats[key]) || typeof stats[key] === 'boolean').map(key => [key,stats[key]])) }),
     ...(phase === 'end' && publicEvidence(evidence) && { evidence: publicEvidence(evidence) })
   }, at);
 }

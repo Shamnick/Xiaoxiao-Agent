@@ -53,6 +53,7 @@ contextBridge.exposeInMainWorld('nova', {
   diagnostics: {preview:call('diagnostics:preview'),save:call('diagnostics:save')},
   policy: { status:call('policy:status'), export:call('policy:export'), clear:call('policy:clear') },
   budget: { get: call('budget:get'), save: call('budget:save') },
+  agentRules: { get: call('agentRules:get'), save: call('agentRules:save') },
   settings: { get: call('settings:get'), save: call('settings:save') },
   chat: {
     send: call('chat:send'), stop: call('chat:stop'), state: call('chat:state'), runs: call('chat:runs'), answer: call('chat:answer'),

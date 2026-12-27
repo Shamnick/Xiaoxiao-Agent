@@ -85,13 +85,16 @@ async function statusFor(repo, config, signal, specific) {
   return parseStatus(output, repo.prefix);
 }
 
-async function gitStatus(workspace) {
-  const repo = await findRepository(workspace);
+async function gitStatus(workspace, {signal} = {}) {
+  const repo = await findRepository(workspace, signal);
   if (!repo || repo.missing) return { available: false, missing: Boolean(repo?.missing) };
-  const config = await filterOverrides(repo);
+  const config = await filterOverrides(repo, signal);
   const [branch, rows] = await Promise.all([
-    git(repo.root, ['rev-parse', '--abbrev-ref', 'HEAD']).catch(() => git(repo.root, ['symbolic-ref', '--short', 'HEAD'])),
-    statusFor(repo, config)
+    git(repo.root, ['rev-parse', '--abbrev-ref', 'HEAD'], {signal}).catch(() => {
+      signal?.throwIfAborted();
+      return git(repo.root, ['symbolic-ref', '--short', 'HEAD'], {signal});
+    }),
+    statusFor(repo, config, signal)
   ]);
   return { available: true, branch: branch.toString('utf8').trim(), rows: rows.slice(0, maxStatus), total: rows.length, scoped: Boolean(repo.prefix) };
 }
@@ -100,25 +103,25 @@ function assertChangePath(relative) {
   if (!relativeSegments(relative).length || relative.includes('\uFFFD')) throw Error('无效的 Git 文件路径');
 }
 
-async function gitDiff(workspace, relative, kind) {
+async function gitDiff(workspace, relative, kind, {signal} = {}) {
   assertChangePath(relative);
   if (!['staged', 'working'].includes(kind)) throw Error('无效的 Git 差异类型');
-  const repo = await findRepository(workspace);
+  const repo = await findRepository(workspace, signal);
   if (!repo || repo.missing) throw Error('此工作区没有 Git 仓库');
-  const config = await filterOverrides(repo);
+  const config = await filterOverrides(repo, signal);
   const file = repo.prefix + relative;
-  const [row] = (await statusFor(repo, config, undefined, file)).filter(entry => entry.path === relative);
+  const [row] = (await statusFor(repo, config, signal, file)).filter(entry => entry.path === relative);
   if (!row) return { patch: '', revision: null };
   if (row.conflict) return { patch: '', conflict: true, revision: null };
   let patch;
   try {
     if (row.index === '?' && kind === 'working') {
       // Use a snapshot of regular text instead of `git diff --no-index`, which can read through symlinks.
-      const text = await previewWorkspace(workspace, relative);
+      const text = await previewWorkspace(workspace, relative, signal);
       if (!text.revision) return { patch: '', unavailable: true, revision: null };
       patch = Buffer.from(createTwoFilesPatch('/dev/null', `b/${file}`, '', text.text, '', '', { context: 3 }));
     } else {
-      patch = await git(repo.root, ['diff', ...diffOptions, ...(kind === 'staged' ? ['--cached'] : []), '--', file], { config, limit: maxDiff });
+      patch = await git(repo.root, ['diff', ...diffOptions, ...(kind === 'staged' ? ['--cached'] : []), '--', file], { config, signal, limit: maxDiff });
     }
   } catch (error) {
     if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return { patch: '', unavailable: true, revision: null };

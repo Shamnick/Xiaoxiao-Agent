@@ -7,7 +7,7 @@ let providers = [], conversations = [], current = null, attachments = [];
 let planning = false, splitAgent = false, previousRail = false, fileOpened = false;
 const desktopSplit = matchMedia('(min-width: 1161px)');
 const referencesFull = () => attachments.length >= 4;
-let locked = false, settingsBusy = false, editing = null, settingsLoaded = false;
+let locked = false;
 let projects = [], selectedProjectId = '', editingProjectId = '';
 let skills = [], skillIds = [];
 let taskPaneOpen = false, inspectorTab = 'task', fileScope = null;
@@ -49,7 +49,6 @@ const openInspectors = new Map();
 const viewKey = () => current?.id || `home:${selectedProjectId}`;
 const currentRun = () => runs.get(current?.id);
 const canSteer = run => Boolean(run?.steerable && !run.finishing && !run.stopping && !run.interaction);
-const form = $('providerForm');
 const errorMessage = error => String(error?.message || error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '');
 const plain = value => typeof value === 'string' ? value : value == null ? '' : JSON.stringify(value, null, 2);
 function renderReferences(disabled) {
@@ -92,6 +91,9 @@ function runStatus(run) {
 }
 let prefs = { appearance: 'dark', conversationScene: 'silk', readingFont: 'serif', textSize: 'standard', sendKey: 'enter', defaultModel: '' };
 function newChatModel() {
+  const pinned = projects.find(item => item.id === selectedProjectId)?.agentRules?.providerId;
+  // Never silently reroute a project to a different endpoint after deletion.
+  if (pinned) return providers.some(row => row.id === pinned) ? pinned : '';
   return providers.find(p => p.id === prefs.defaultModel)?.id || providers[0]?.id || '';
 }
 const modelPicker = createModelPicker({
@@ -142,7 +144,7 @@ function update() {
   if ($('runStatus').textContent !== label) $('runStatus').textContent = label;
   renderRunOverview(run);
   modelPicker.update(disabled);
-  for (const id of ['findHistory', 'newProject', 'openFolder', 'heroOpenFolder', 'editProject', 'newChat', 'settings', 'settingsCompact', 'schedulesButton', 'schedulesCompact', 'connectModel']) $(id).disabled = locked;
+  for (const id of ['findHistory', 'newProject', 'openFolder', 'heroOpenFolder', 'editProject', 'newChat', 'settings', 'settingsCompact', 'openRules', 'schedulesButton', 'schedulesCompact', 'connectModel']) $(id).disabled = locked;
   $('resumePanel').hidden = busy || !current?.messages?.at(-1)?.recovery;
   $('resumeTask').disabled = disabled || missingReferences.length > 0 || !$('modelSelect').value || Boolean($('prompt').value.trim());
   for (const id of ['modelSelect','agent','workspace','saveContext','systemPrompt','chatMode','planMode','taskMode']) $(id).disabled = disabled;
@@ -408,7 +410,7 @@ function renderProjects() {
 }
 function syncProjectDirectory() {
   const row = projects.find(item => item.id === editingProjectId);
-  $('projectDirectory').hidden = !row;
+  $('projectDirectory').hidden = $('configureProject').hidden = !row;
   $('projectPath').textContent = row?.workspace || '未设置共享工作目录';
   $('clearProjectWorkspace').hidden = !row?.workspace;
 }
@@ -442,6 +444,11 @@ function projectSourceAction(run, successMessage) {
   });
 }
 $('addProjectSource').onclick = () => projectSourceAction(() => api.projects.addSource(editingProjectId), '资料已添加');
+const projectDraft = () => ({
+  name:$('projectName').value, instructions:$('projectInstructions').value,
+  profile:$('projectProfile').value, providerId:$('projectDefaultModel').value
+});
+let projectSnapshot;
 function showProjectDialog(row) {
   editingProjectId = row?.id || '';
   $('projectPolicy').hidden = true;
@@ -455,6 +462,9 @@ function showProjectDialog(row) {
   $('projectTitle').textContent = row ? '编辑项目' : '新建项目';
   $('projectName').value = row?.name || '';
   $('projectInstructions').value = row?.instructions || '';
+  settingsCenter.rules.setupProject(row);
+  projectSnapshot = JSON.stringify(projectDraft());
+  $('projectForm').querySelector('.project-details').scrollTop = 0;
   $('projectStatus').textContent = '';
   syncProjectDirectory();
   syncProjectSources();
@@ -472,9 +482,6 @@ function openFolder() {
     if (!row) return;
     updateProject(row);
     changeView(null, row.id, false);
-    $('agent').checked = true;
-    planning = false;
-    updateMode();
     if (!compactInspector.matches) setTaskPane(true, 'files');
     else setTaskPane(false, 'files');
     focusPrompt();
@@ -486,7 +493,7 @@ let projectBusy = false;
 async function projectAction(run) {
   if (projectBusy) return;
   projectBusy = true;
-  const controls = $('projectForm').querySelectorAll('button, input, textarea');
+  const controls = $('projectForm').querySelectorAll('button, input, textarea, select');
   for (const control of controls) control.disabled = true;
   $('closeProject').disabled = true;
   $('projectStatus').textContent = '';
@@ -509,13 +516,35 @@ $('clearProjectAudit').onclick = () => projectAction(async () => {
 });
 $('newProject').onclick = () => showProjectDialog();
 $('editProject').onclick = () => showProjectDialog(projects.find(item => item.id === selectedProjectId));
-$('closeProject').onclick = () => $('projectDialog').close();
-$('projectDialog').addEventListener('cancel', event => { if (projectBusy) event.preventDefault(); });
+async function closeProject() {
+  if (projectBusy) return;
+  if (JSON.stringify(projectDraft()) !== projectSnapshot &&
+      !await settingsCenter.confirmDiscard('项目名称、指令或默认选项的更改尚未保存。')) return;
+  $('projectDialog').close();
+}
+$('closeProject').onclick = closeProject;
+$('projectDialog').oncancel = event => { event.preventDefault(); void closeProject(); };
+$('configureProject').onclick = () => {
+  if (JSON.stringify(projectDraft()) !== projectSnapshot) {
+    $('projectStatus').textContent = '请先保存项目更改。';
+    return;
+  }
+  $('projectDialog').close();
+  setTab('rules');
+  void openSettings(undefined, editingProjectId);
+};
 $('projectForm').onsubmit = event => {
   event.preventDefault();
   projectAction(async () => {
-    const row = await api.projects.save({id: editingProjectId, name: $('projectName').value, instructions: $('projectInstructions').value});
+    const previous = projects.find(row => row.id === editingProjectId);
+    const row = await api.projects.save({id: editingProjectId, ...projectDraft()});
+    $('projectName').value = row.name;
+    projectSnapshot = JSON.stringify(projectDraft());
     updateProject(row);
+    if (!current && selectedProjectId === row.id && previous?.agentRules?.providerId !== row.agentRules.providerId &&
+        !$('prompt').value && !attachments.length && !missingReferences.length && !skillIds.length && !systemEdits.has(viewKey())) {
+      $('modelSelect').value = newChatModel();
+    }
     if (!editingProjectId) {
       changeView(null, row.id, false);
       $('projectTitle').textContent = '编辑项目';
@@ -571,11 +600,11 @@ function changeView(item, projectId, focus = true) {
   const saved = unsent.get(viewKey()) || ChatDrafts.read(localStorage, viewKey());
   missingReferences = saved?.missing || [];
   if (!current) {
-    $('modelSelect').value = providers.some(p => p.id === saved?.providerId) ? saved.providerId : newChatModel();
+    $('modelSelect').value = saved?.providerId ? (providers.some(p => p.id === saved.providerId) ? saved.providerId : '') : newChatModel();
     if (saved) {
       $('agent').checked = saved.agent;
       planning = saved.planning;
-    }
+    } else settingsCenter.rules.applyMode();
   }
   $('prompt').value = saved?.text || '';
   attachments = saved?.attachments || [];
@@ -1139,6 +1168,7 @@ function evidenceSummary(proof) {
 }
 
 const toolLabels = {
+  inspect_changes: '审阅 Git 改动', search_references: '检索资料', sum_reference_column: '核算表格',
   save_artifact: '保存生成的文件',
   ask_user: '向你提问', update_task_plan: '更新任务清单', save_task_draft: '保存交付物', delegate_analysis: '并行分析',
   read_selected_document: '阅读引用', read_project_source: '阅读项目资料', list_files: '浏览工作目录', search_workspace: '搜索项目',
@@ -1261,6 +1291,7 @@ function renderUpdates(article, updates = [], running = true) {
   article.append(list);
 }
 function renderConversationHeader() {
+  settingsCenter.rules.refresh();
   renderConversationMetrics(current, currentRun());
   const scope = projects.find(item => item.id === (current ? current.projectId : selectedProjectId));
   $('conversationScope').hidden = !scope;
@@ -1422,115 +1453,18 @@ function fillProviders(preferred = current?.providerId || $('modelSelect').value
   $('modelSelect').replaceChildren(...providers.map(p => new Option(p.name + ' · ' + p.model, p.id)));
   if (!providers.length) $('modelSelect').append(new Option('请先配置模型', ''));
   if (preferred && !providers.some(p => p.id === preferred)) $('modelSelect').append(new Option('原模型已删除 · 请选择模型', ''));
+  // A draft with a missing model must not pick up a different connection on refresh.
   if (preferred) $('modelSelect').value = providers.some(p => p.id === preferred) ? preferred : '';
-  if (!current && !providers.some(p => p.id === preferred)) $('modelSelect').value = newChatModel();
+  else if (!current) $('modelSelect').value = $('prompt').value || attachments.length ? '' : newChatModel();
   fillDefaultModels();
   $('modelPicker').hidden = providers.length === 0;
   $('connectModel').hidden = providers.length !== 0;
-  renderProviders(); update();
+  update();
 }
 async function refreshProviders(preferred) { providers = await api.providers.list(); fillProviders(preferred); }
-function resetProvider(provider = null, selected = null) {
-  editing = provider?.id || null; form.reset(); $('availableModels').replaceChildren();
-  for (const key of ['name','kind','baseUrl','model']) if (provider) form.elements.namedItem(key).value = provider[key] ?? '';
-  form.elements.namedItem('stream').checked = provider ? provider.stream !== false : true;
-  const aliases = providers.filter(row => provider && row.connectionId === provider.id);
-  const related = $('connectionModels');
-  related.hidden = !aliases.length;
-  related.textContent = (selected?.connectionId ? '当前所选模型为 ' + selected.model + '。' : '') +
-    '共用此连接的其他模型：' + aliases.map(row => row.model).join('、');
-  $('providerFormTitle').textContent = provider ? '编辑模型配置' : '新增模型配置';
-  $('keyStatus').textContent = provider?.hasKey ? 'API Key 已加密保存；留空可保留。' : '尚未保存 API Key。';
-  $('deleteProvider').disabled = !editing;
-  renderProviders();
-}
-function renderProviders() {
-  $('providerList').replaceChildren();
-  if (!providers.length) { const p = document.createElement('p'); p.className='muted'; p.textContent='添加第一个模型配置'; $('providerList').append(p); }
-  for (const provider of providers.filter(item => !item.connectionId)) {
-    const button = document.createElement('button'); button.type='button'; button.className='provider-choice' + (editing === provider.id ? ' active' : '');
-    button.setAttribute('aria-pressed', String(editing === provider.id));
-    button.textContent=provider.name; const small=document.createElement('small'); small.textContent=provider.model; button.append(small);
-    button.disabled=settingsBusy; button.onclick=()=>{ resetProvider(provider); status(''); }; $('providerList').append(button);
-  }
-}
-async function settingsAction(fn) {
-  if (settingsBusy) return;
-  settingsBusy = true;
-  for (const id of ['providerFields', 'mcpFields', 'addProvider', 'providerSubmit', 'mcpSubmit']) $(id).disabled = true;
-  renderProviders();
-  try {
-    await fn();
-  } catch (error) {
-    status(errorMessage(error), true);
-  } finally {
-    settingsBusy = false;
-    for (const id of ['providerFields', 'addProvider', 'providerSubmit']) $(id).disabled = false;
-    $('mcpFields').disabled = $('mcpSubmit').disabled = !settingsLoaded;
-    renderProviders();
-    $('deleteProvider').disabled = !editing;
-  }
-}
-async function openSettings(providerId) {
-  if (locked) return;
-  if (!$('settingsDialog').open) {
-    $('settingsDialog').showModal();
-    $('settingsBody').scrollTop = 0;
-  }
-  await settingsAction(async()=>{
-    status('正在加载设置…'); await refreshProviders();
-    const active = providers.find(p => p.id === providerId) || selectedProvider();
-    resetProvider(providers.find(p => p.id === (active?.connectionId || active?.id)) || providers[0], active);
-    settingsLoaded=false; const settings=await api.settings.get();
-    $('mcpServers').value=JSON.stringify(settings.mcpServers || [],null,2); $('maxSteps').value=settings.maxSteps ?? 12; settingsLoaded=true;
-    $('budgetModel').replaceChildren(...providers.map(row => new Option(row.name + ' · ' + row.model,row.id)));
-    await loadBudget(); status('');
-  });
-}
-$('settings').onclick = $('settingsCompact').onclick = () => {
-  setTab(providers.length ? 'general' : 'provider');
-  openSettings();
-};
-$('connectModel').onclick = () => {
-  setTab('provider');
-  openSettings();
-};
-$('closeSettings').onclick=()=>$('settingsDialog').close();
-$('localDiagnostics').ontoggle = async () => {
-  if (!$('localDiagnostics').open) return;
-  try {
-    $('diagnosticsPreview').textContent=JSON.stringify(await api.diagnostics.preview(),null,2);
-    $('saveDiagnostics').disabled=false;
-  } catch(error) {status(errorMessage(error),true);}
-};
-$('saveDiagnostics').onclick = () => settingsAction(async () => {
-  const result=await api.diagnostics.save();
-  status(result?.verification === 'matched' ? '诊断文件已保存并核验' : result ? '诊断文件已保存' : '已取消保存');
-});
-const settingTabs = ['general', 'provider', 'mcp'];
-function setTab(id) {
-  for (const name of settingTabs) {
-    const active = name === id;
-    $(name + 'Panel').hidden = !active;
-    if ($(name + 'Submit')) $(name + 'Submit').hidden = !active;
-    $(name + 'Tab').setAttribute('aria-selected', String(active));
-    $(name + 'Tab').tabIndex = active ? 0 : -1;
-  }
-  $('settingsBody').scrollTop = 0;
-  status('');
-}
-for (const [i, name] of settingTabs.entries()) {
-  const tab = $(name + 'Tab');
-  tab.onclick = () => setTab(name);
-  tab.onkeydown = e => {
-    const j = { ArrowLeft: i-1, ArrowRight: i+1, Home: 0, End: settingTabs.length-1 }[e.key];
-    if (j === undefined) return;
-    e.preventDefault();
-    const target = settingTabs.at(j % settingTabs.length);
-    setTab(target);
-    $(target + 'Tab').focus();
-  };
-}
+const settingsCenter = createSettingsCenter();
+const setTab = settingsCenter.select;
+const openSettings = settingsCenter.open;
 function fillDefaultModels() {
   $('defaultModel').replaceChildren(new Option('第一个已连接模型', ''), ...providers.map(p => new Option(p.name + ' · ' + p.model, p.id)));
   $('defaultModel').value = providers.some(p => p.id === prefs.defaultModel) ? prefs.defaultModel : '';
@@ -1560,76 +1494,6 @@ $('generalPanel').onchange = async e => {
   } catch (error) { applyPreferences(prefs); status(errorMessage(error), true); }
   finally { controls.forEach(control => { control.disabled = false; }); input.focus(); }
 };
-const presets={
-  openai:{name:'OpenAI',kind:'openai-compatible',baseUrl:'https://api.openai.com/v1'},
-  anthropic:{name:'Anthropic',kind:'anthropic',baseUrl:'https://api.anthropic.com/v1'},
-  deepseek:{name:'DeepSeek',kind:'openai-compatible',baseUrl:'https://api.deepseek.com/v1'},
-  gemini:{name:'Gemini',kind:'openai-compatible',baseUrl:'https://generativelanguage.googleapis.com/v1beta/openai'},
-  qwen:{name:'通义千问',kind:'openai-compatible',baseUrl:'https://dashscope.aliyuncs.com/compatible-mode/v1'},
-  ollama:{name:'Ollama',kind:'ollama',baseUrl:'http://127.0.0.1:11434/v1'}
-};
-$('providerPreset').onchange=()=>{
-  const value=presets[$('providerPreset').value];if(!value)return;
-  for(const key of ['name','kind','baseUrl'])form.elements.namedItem(key).value=value[key];
-  status('已填充地址；请填写账户实际可用的模型 ID 和 API Key 后保存。');
-};
-$('addProvider').onclick=()=>{resetProvider();status('');form.elements.namedItem('name').focus();};
-function providerDraft() {
-  return Object.fromEntries(['name','kind','model','baseUrl','apiKey','stream','clearKey'].map(key => {
-    const field = form.elements.namedItem(key);
-    return [key, field.type === 'checkbox' ? field.checked : field.value.trim()];
-  }));
-}
-form.onsubmit=event=>{event.preventDefault();
-  const data = providerDraft();
-  settingsAction(async()=>{
-  status('正在保存…'); const id=await api.providers.save({...data,id:editing});
-  await refreshProviders(); resetProvider(providers.find(p=>p.id===id)); status('模型配置已保存。');
-});};
-$('testProvider').onclick=()=>settingsAction(async()=>{ status('正在用当前表单测试文本对话…'); status(plain(await api.providers.test({...providerDraft(),id:editing}))); });
-$('fetchModels').onclick=()=>settingsAction(async()=>{ status('正在读取当前连接的模型目录…'); const models=await api.providers.models({...providerDraft(),id:editing}); $('availableModels').replaceChildren(...models.map(name=>new Option(name,name))); status(`已获取 ${models.length} 个模型，可在模型 ID 中输入或选择。`); form.elements.namedItem('model').focus(); });
-$('deleteProvider').onclick=()=>settingsAction(async()=>{ await api.providers.delete(editing); await refreshProviders(); resetProvider(providers[0]); status('模型配置已删除。'); });
-const budgetSelection = () => ({id:$('budgetModel').value,operation:$('budgetOperation').value});
-let budgetSelectionVersion = 0;
-async function loadBudget() {
-  const version = ++budgetSelectionVersion;
-  $('budgetFields').disabled = true;
-  try {
-    const info = await api.budget.get(budgetSelection());
-    if (version !== budgetSelectionVersion) return;
-    $('budgetLimit').value = info.limit == null ? '' : info.limit / 100;
-    $('budgetEstimate').value = info.estimate == null ? '' : info.estimate / 100;
-    $('budgetBound').value = info.bound == null ? '' : info.bound / 100;
-    $('budgetUsage').textContent = info.day + ' · 已预留 ¥' + (info.reserved/100).toFixed(2) + ' · ' + info.count + ' 次预算内提交 · '+ (info.samples ? '参考估算 ¥' + (info.estimated/100).toFixed(2) + '（覆盖 ' + info.samples + ' 次）' : '暂无费用估算');
-  } finally { if (version === budgetSelectionVersion) $('budgetFields').disabled = false; }
-}
-for (const id of ['budgetModel','budgetOperation']) $(id).onchange = () => settingsAction(loadBudget);
-$('budgetForm').onsubmit = event => {
-  event.preventDefault();
-  if ($('budgetFields').disabled) return;
-  const cents = id => $(id).value === '' ? null : Math.round(Number($(id).value) * 100);
-  const input = {...budgetSelection(),limit:cents('budgetLimit'),bound:cents('budgetBound'),estimate:cents('budgetEstimate')};
-  settingsAction(async () => {
-    await api.budget.save(input);
-    await loadBudget();
-    status('本地预算已保存。');
-  });
-};
-$('mcpForm').onsubmit=event=>{event.preventDefault();settingsAction(async()=>{
-  const mcpServers=JSON.parse($('mcpServers').value); if(!Array.isArray(mcpServers)) throw new Error('MCP 配置必须是 JSON 数组');
-  for(const [index,server] of mcpServers.entries()) {
-    const invalid=message=>{throw new Error(`服务器 ${index+1}：${message}`);};
-    if(!server || typeof server!=='object' || Array.isArray(server)) invalid('必须是配置对象');
-    if(typeof server.name!=='string' || !server.name.trim()) invalid('请提供 name');
-    if(server.enabled!==undefined && typeof server.enabled!=='boolean') invalid('enabled 必须为 true 或 false');
-    if(server.transport==='stdio') { if(typeof server.command!=='string' || !server.command.trim()) invalid('stdio 需要 command'); if(server.args!==undefined && (!Array.isArray(server.args) || server.args.some(v=>typeof v!=='string'))) invalid('args 必须为字符串数组'); }
-    else if(server.transport==='http') { let url; try{url=new URL(server.url);}catch{invalid('请提供有效的 HTTP URL');} if(!['http:','https:'].includes(url.protocol)) invalid('URL 必须使用 http 或 https'); }
-    else invalid('transport 必须是 stdio 或 http');
-    for(const key of ['env','headers']) if(server[key]!==undefined && (!server[key] || typeof server[key]!=='object' || Array.isArray(server[key]) || Object.values(server[key]).some(v=>typeof v!=='string'))) invalid(key+' 必须为字符串键值对象');
-  }
-  const maxSteps=Number($('maxSteps').value); if(!Number.isSafeInteger(maxSteps) || maxSteps<1 || maxSteps>30) throw new Error('最大步数必须为 1 到 30 的整数');
-  const saved=await api.settings.save({mcpServers,maxSteps}); $('mcpServers').value=JSON.stringify(saved.mcpServers,null,2); $('maxSteps').value=saved.maxSteps; status('运行设置已保存。仅 enabled: true 的服务器会启用。');
-});};
 $('dismissError').onclick=()=>{$('errorBanner').hidden=true;};
 $('newChat').onclick = () => {
   if (locked) return;
@@ -2170,6 +2034,7 @@ async function initialize() {
       for (const element of document.querySelectorAll('[aria-label="Xiaoxiao Agent 首页"]')) element.setAttribute('aria-label', name + '首页');
     }),
     api.preferences.get().then(applyPreferences).finally(() => refreshProviders()),
+    settingsCenter.rules.load(),
     api.skills.list().then(items => { skills = items; }),
     api.projects.list().then(rows => { projects = rows; renderProjects(); update(); }),
     api.chat.state().then(snapshot => {
@@ -2193,10 +2058,11 @@ async function initialize() {
     missingReferences = homeDraft.missing;
     $('agent').checked = homeDraft.agent;
     planning = homeDraft.planning;
-    if (providers.some(item => item.id === homeDraft.providerId)) $('modelSelect').value = homeDraft.providerId;
+    if (homeDraft.providerId) $('modelSelect').value = homeDraft.providerId;
     skillIds = homeDraft.skillIds.filter(id => skills.some(item => item.id === id));
-    updateMode();
-  }
+  } else settingsCenter.rules.applyMode();
+  settingsCenter.rules.refresh();
+  updateMode();
   draftsReady = true;
   locked=false;update();if (!presence.isHome()) focusPrompt();
 }

@@ -16,7 +16,7 @@ const enter=require('./enter-workspace.cjs');
     const page=await app.firstWindow();
     await enter(page);
     await page.locator('#settings:visible,#settingsCompact:visible').first().click();
-    await page.locator('#generalTab').click();
+    await page.locator('#aboutTab').click();
     await page.locator('#localDiagnostics summary').click();
     const button=page.locator('#saveDiagnostics');
     const target=path.join(dir,'export.json');

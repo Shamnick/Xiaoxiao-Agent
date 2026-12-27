@@ -1,6 +1,7 @@
 'use strict';
 
 const Ajv = require('ajv');
+const AgentRules = require('./agent-rules');
 const { randomUUID } = require('node:crypto');
 const { AgentContext, DEFAULT_BUDGET, excerpt } = require('./agent-context');
 const { operationKey } = require('./operation-journal');
@@ -83,11 +84,12 @@ async function execute(call, tool, signal, onEvent, journal) {
   }
   const fileChange = name === 'write_file' || name === 'edit_file';
   onEvent({ type: 'tool', eventId, name, phase: 'start', detail: JSON.stringify(call.args).slice(0, 4000) });
-  let text, outcome, workspaceFile, filename, evidence, verifiedSave = false, returned = false;
+  let text, outcome, workspaceFile, filename, evidence, stats, verifiedSave = false, returned = false;
   try {
     const value = await tool.execute(call.args);
     returned = true;
     text = typeof value === 'string' ? value : JSON.stringify(value);
+    stats = AgentRules.counters(name, value);
     if (fileChange) {
       workspaceFile = value.path;
       if (value.unchanged) outcome = 'unchanged';
@@ -124,7 +126,7 @@ async function execute(call, tool, signal, onEvent, journal) {
     else journal.currentOperations.delete(key);
   }
   text = excerpt(String(text), 100000);
-  onEvent({ type: 'tool', eventId, name, phase: 'end', detail: text.slice(0, 4000), outcome, workspaceFile, ...(evidence && { evidence }) });
+  onEvent({ type: 'tool', eventId, name, phase: 'end', detail: text.slice(0, 4000), outcome, workspaceFile, ...(stats && {stats}), ...(evidence && { evidence }) });
   return {
     result: { type: 'tool_result', tool_use_id: call.id, content: text, ...(errorOutcomes.has(outcome) && { is_error: true }) },
     verifiedSave,
